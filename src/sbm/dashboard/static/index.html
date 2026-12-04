@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>SBM Dashboard</title>
+  <meta name="theme-color" content="#0c111b">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="SBM">
+  <link rel="apple-touch-icon" href="/icon-180.png">
+  <link rel="icon" href="/icon-192.png">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><span id="dot" class="dot"></span><span id="pageTitle">Overview</span></div>
+    <button id="refresh" class="ghost" aria-label="Refresh"><span id="updated">…</span> ↻</button>
+  </header>
+
+  <main id="view" aria-live="polite"></main>
+
+  <nav class="tabs" role="tablist">
+    <button data-tab="overview" class="active"><span class="ico">◎</span>Overview</button>
+    <button data-tab="games"><span class="ico">▦</span>Games</button>
+    <button data-tab="props"><span class="ico">☰</span>Props</button>
+    <button data-tab="news"><span class="ico">✦</span>News<span id="newsBadge" class="badge" hidden></span></button>
+    <button data-tab="bot"><span class="ico">⏻</span>Bot</button>
+  </nav>
+
+  <script src="/app.js"></script>
+</body>
+</html>

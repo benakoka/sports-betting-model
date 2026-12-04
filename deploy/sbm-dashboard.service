@@ -1,0 +1,21 @@
+# Phone dashboard. Listens on 127.0.0.1:8080 only; `tailscale serve` publishes
+# it over HTTPS to devices on Ben's tailnet. Read-only access to the database.
+[Unit]
+Description=SBM phone dashboard
+After=network-online.target sbm-logger.service
+Wants=network-online.target
+
+[Service]
+User=sbm
+WorkingDirectory=/opt/sports-betting-model
+ExecStart=/opt/sports-betting-model/.venv/bin/sbm dashboard
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/sports-betting-model/data
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

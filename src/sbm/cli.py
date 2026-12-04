@@ -3,6 +3,7 @@
   sbm run [--duration SECONDS]   start the logger (Ctrl-C to stop)
   sbm status                     row counts and the logger's last heartbeat
   sbm markets                    markets the logger would track right now
+  sbm dashboard [--host --port]  serve the phone dashboard (read-only)
 """
 
 from __future__ import annotations
@@ -69,6 +70,9 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--duration", type=float, default=None, help="stop after N seconds")
     sub.add_parser("status", help="show row counts and heartbeat")
     sub.add_parser("markets", help="list markets in the tracking window")
+    dash = sub.add_parser("dashboard", help="serve the phone dashboard")
+    dash.add_argument("--host", default=None, help="default SBM_DASH_HOST or 127.0.0.1")
+    dash.add_argument("--port", type=int, default=None, help="default SBM_DASH_PORT or 8080")
     args = parser.parse_args(argv)
 
     _setup_logging(args.verbose)
@@ -82,6 +86,19 @@ def main(argv: list[str] | None = None) -> int:
         store.close()
     elif args.cmd == "markets":
         asyncio.run(_markets(settings))
+    elif args.cmd == "dashboard":
+        import os
+
+        from .dashboard import data as dash_data
+        from .dashboard.server import serve
+
+        serve(
+            settings.db_path,
+            host=args.host or os.environ.get("SBM_DASH_HOST", "127.0.0.1"),
+            port=args.port or int(os.environ.get("SBM_DASH_PORT", "8080")),
+            sport=settings.sports[0],
+            kalshi_key_expires_ms=dash_data.env_ms("SBM_KALSHI_KEY_EXPIRES"),
+        )
     return 0
 
 

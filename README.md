@@ -95,3 +95,40 @@ Linux server, not a laptop. A 2 GB VPS is plenty (Hetzner, DigitalOcean or
 Vultr, roughly $5–10/month). Budget ~40 GB of disk: a test run wrote about
 25 MB per hour of live games in polling mode, and streaming writes more.
 `deploy/sbm-logger.service` runs it under systemd with automatic restarts.
+
+## Phone dashboard
+
+`sbm dashboard` serves a small read-only web app (standard library only, no
+new dependencies) that you add to your phone's home screen. Tabs:
+
+- **Overview**: alerts, logger heartbeat/mode/uptime, disk use, database
+  growth rate and days until the disk is full, row counts, news-source health.
+- **Games**: every NBA game in the next 48 h with moneyline bid/ask, the
+  spread and total nearest 50¢, the model's probability and edge at the ask,
+  and a 24 h price chart plus every strike on tap.
+- **Props**: player prop markets (any `market_kind` starting `prop`) with the
+  newest row from `prop_predictions`, sorted by best edge, searchable.
+- **News**: injury and lineup changes from `news_events`, with an unread badge.
+- **Bot**: placeholder for positions, orders and the pause switch.
+
+Tables owned by other components (`model_predictions`, `prop_predictions`,
+`news_events`, `news_sources_status`) are optional: the page shows an empty
+state until they exist. The database is opened read-only.
+
+### Private access with Tailscale
+
+The dashboard listens on `127.0.0.1:8080` only. Tailscale publishes it over
+HTTPS to your own devices, so nothing new is opened to the internet and the
+public firewall stays SSH-only. Requests from outside localhost or Tailscale
+addresses are refused as a second guard.
+
+1. On your phone, install the **Tailscale** app and sign in (Google or Apple is fine).
+2. On the server, after installing the new code with `setup_server.sh`, run
+   `bash /opt/sports-betting-model/deploy/setup_dashboard.sh`. Open the login
+   link it prints and sign in with the same account. If it prints a second
+   link to enable HTTPS certificates, open that too and re-run the script.
+3. It prints an address like `https://sbm-1.<your-tailnet>.ts.net`. Open it in
+   Safari on your phone with Tailscale on, tap Share, then **Add to Home Screen**.
+
+Optional `.env`: `SBM_KALSHI_KEY_EXPIRES=2026-12-11T03:22:00Z` shows a
+reminder two days before Kalshi's location check on the API key lapses.

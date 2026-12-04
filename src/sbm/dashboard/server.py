@@ -1,0 +1,153 @@
+"""HTTP server for the dashboard (standard library only).
+
+  GET /                 the phone app (static files in ./static)
+  GET /api/summary      everything the home screen needs in one call
+  GET /api/health       logger, storage and news-source health
+  GET /api/games        games with lines and model predictions
+  GET /api/props        player prop markets with prop predictions
+  GET /api/news         latest news events
+  GET /api/history?ticker=...&hours=24   price history for one market
+  GET /api/bot          trading state (placeholder until the bot exists)
+
+Binds to 127.0.0.1 by default. `tailscale serve` publishes it over HTTPS to
+the tailnet only. As a second guard, requests from anything other than
+localhost or a Tailscale address (100.64.0.0/10, fd7a:115c:a1e0::/48) are
+refused, so a firewall mistake can't expose it to the internet.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import json
+import logging
+import mimetypes
+import sqlite3
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+from . import data
+
+log = logging.getLogger(__name__)
+STATIC = Path(__file__).parent / "static"
+ALLOWED_NETS = [
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("100.64.0.0/10"),  # Tailscale IPv4
+    ipaddress.ip_network("fd7a:115c:a1e0::/48"),  # Tailscale IPv6
+]
+mimetypes.add_type("application/manifest+json", ".webmanifest")
+
+
+def client_allowed(addr: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(addr.split("%")[0])
+    except ValueError:
+        return False
+    if getattr(ip, "ipv4_mapped", None):
+        ip = ip.ipv4_mapped
+    return any(ip in net for net in ALLOWED_NETS)
+
+
+class App:
+    def __init__(self, db_path: Path, sport: str = "nba", kalshi_key_expires_ms: int | None = None,
+                 sample_growth: bool = True):
+        self.db_path = Path(db_path)
+        self.sport = sport
+        self.kalshi_key_expires_ms = kalshi_key_expires_ms
+        self.growth = data.GrowthTracker(self.db_path)
+        if sample_growth:
+            self.growth.start()
+
+    def route(self, path: str, query: dict[str, list[str]]) -> object:
+        con = data.connect_ro(self.db_path)
+        try:
+            if path == "/api/health":
+                return self._health(con)
+            if path == "/api/games":
+                return data.games(con, self.sport)
+            if path == "/api/props":
+                return data.props(con, self.sport)
+            if path == "/api/news":
+                return data.news(con, self.sport)
+            if path == "/api/bot":
+                return data.bot(con)
+            if path == "/api/history":
+                ticker = (query.get("ticker") or [""])[0]
+                hours = float((query.get("hours") or ["24"])[0])
+                return data.history(con, ticker, hours=min(max(hours, 0.5), 168))
+            if path == "/api/summary":
+                return {
+                    "health": self._health(con),
+                    "games": data.games(con, self.sport),
+                    "props": data.props(con, self.sport),
+                    "news": data.news(con, self.sport),
+                    "bot": data.bot(con),
+                }
+        finally:
+            con.close()
+        raise KeyError(path)
+
+    def _health(self, con: sqlite3.Connection) -> dict:
+        return data.health(con, self.db_path, self.growth, self.kalshi_key_expires_ms)
+
+
+def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "sbm-dashboard"
+
+        def log_message(self, fmt: str, *args) -> None:  # route to logging, not stderr
+            log.debug("%s " + fmt, self.client_address[0], *args)
+
+        def _send(self, code: int, body: bytes, ctype: str, cache: str = "no-store") -> None:
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", cache)
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("X-Frame-Options", "DENY")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _json(self, code: int, obj: object) -> None:
+            self._send(code, json.dumps(obj, default=str).encode(), "application/json")
+
+        def do_GET(self) -> None:  # noqa: N802
+            if not client_allowed(self.client_address[0]):
+                self._send(403, b"forbidden", "text/plain")
+                return
+            url = urlparse(self.path)
+            if url.path.startswith("/api/"):
+                try:
+                    self._json(200, app.route(url.path, parse_qs(url.query)))
+                except KeyError:
+                    self._json(404, {"error": "not found"})
+                except (sqlite3.Error, ValueError) as e:
+                    log.exception("API error on %s", url.path)
+                    self._json(503, {"error": str(e)})
+                return
+            name = "index.html" if url.path in ("", "/") else url.path.lstrip("/")
+            target = (STATIC / name).resolve()
+            if STATIC.resolve() not in target.parents or not target.is_file():
+                self._send(404, b"not found", "text/plain")
+                return
+            ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+            cache = "no-cache" if target.suffix in (".html", ".js", ".webmanifest") else "max-age=86400"
+            self._send(200, target.read_bytes(), ctype, cache)
+
+    return Handler
+
+
+def serve(db_path: Path, host: str = "127.0.0.1", port: int = 8080, sport: str = "nba",
+          kalshi_key_expires_ms: int | None = None) -> None:
+    app = App(db_path, sport, kalshi_key_expires_ms)
+    httpd = ThreadingHTTPServer((host, port), make_handler(app))
+    log.info("Dashboard on http://%s:%d (db %s)", host, port, db_path)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        app.growth.stop()
+        httpd.server_close()
