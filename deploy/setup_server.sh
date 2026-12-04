@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # One-time (and re-runnable) setup for the sbm server. Run as root on the server:
 #   bash setup_server.sh /root/sbm.tar.gz
-# Idempotent: re-running with a new tarball updates the code and restarts the
-# logger, keeping data/ and .env.
+# Idempotent: re-running with a new tarball updates the code and restarts only
+# the services whose code changed (SBM_RESTART=all forces all), keeping data/ and .env.
 set -euo pipefail
 TARBALL="${1:-/root/sbm.tar.gz}"
 APP=/opt/sports-betting-model
@@ -46,6 +46,23 @@ id sbm >/dev/null 2>&1 || useradd --system --create-home --home-dir /home/sbm --
 mkdir -p "$APP"
 tmp=$(mktemp -d)
 tar -xzf "$TARBALL" -C "$tmp"
+# Which files does this deploy change? Byte compare (git archive resets mtimes).
+# A dashboard-only change must not restart the logger: every restart drops a
+# few seconds of order book stream, which can't be fetched again later.
+command -v rsync >/dev/null || apt-get install -y -q rsync
+diff_ok=1
+items=$(rsync -ainc --delete --exclude data/ --exclude .env --exclude .venv/ "$tmp/sports-betting-model/" "$APP/") || diff_ok=0
+changed=$(printf '%s\n' "$items" | awk 'NF {print $2}' | grep -Ev '/$|__pycache__|\.egg-info/|^build/' || true)
+if [ "$diff_ok" = 0 ] || [ ! -d "$APP/src" ] || [ "${SBM_RESTART:-}" = all ]; then
+  RESTART="sbm-logger sbm-news sbm-live sbm-dashboard sbm-paper"
+elif [ -z "$changed" ]; then
+  RESTART=""
+elif [ "$(printf '%s\n' "$changed" | grep -Evc '^(src/sbm/dashboard/|tests/|docs/|[^/]*\.md$)' || true)" = 0 ]; then
+  RESTART="sbm-dashboard"
+else
+  RESTART="sbm-logger sbm-news sbm-live sbm-dashboard sbm-paper"
+fi
+echo "changed files: $(printf '%s\n' "$changed" | grep -c . || true); restarting: ${RESTART:-nothing}"
 # Replace code, keep data/ , .env and .venv
 rsync -a --delete --exclude data/ --exclude .env --exclude .venv/ "$tmp/sports-betting-model/" "$APP/" 2>/dev/null || {
   apt-get install -y -q rsync
@@ -71,7 +88,7 @@ cp "$APP/deploy/sbm-live.service" /etc/systemd/system/sbm-live.service
 cp "$APP/deploy/sbm-paper.service" /etc/systemd/system/sbm-paper.service
 systemctl daemon-reload
 systemctl enable sbm-logger sbm-news sbm-live sbm-dashboard sbm-paper
-systemctl restart sbm-logger sbm-news sbm-live sbm-dashboard sbm-paper
+[ -n "$RESTART" ] && systemctl restart $RESTART
 
 echo "== Kalshi reachability from this server"
 curl -s -o /dev/null -w "exchange/status HTTP %{http_code}\n" https://external-api.kalshi.com/trade-api/v2/exchange/status || true
