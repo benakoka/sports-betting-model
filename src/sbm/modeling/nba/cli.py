@@ -49,6 +49,25 @@ def run_model_command(args, settings) -> int:
             con.close()
             print(f"stored {n} predictions in {settings.db_path}")
         return 0
+    if args.model_cmd == "scorecard":
+        import sqlite3
+
+        from .. import scorecard as SC
+
+        con = sqlite3.connect(str(settings.db_path), timeout=60)
+        try:
+            rows = SC.run(con, days=args.days)
+            for r in rows:
+                print(f"{r['day']}  {r['kind']:<14} n={r['n']:<4} log loss model {r['ll_model']:.4f}  "
+                      f"Kalshi {r['ll_market']:.4f}  50/50 blend {r['ll_blend']:.4f}")
+            print("rolling 30 days:")
+            for r in SC.rolling(con):
+                verdict = "model beats Kalshi" if r["ll_model"] < r["ll_market"] else "Kalshi beats model"
+                print(f"  {r['kind']:<14} n={r['n']:<5} model {r['ll_model']:.4f}  Kalshi {r['ll_market']:.4f}  "
+                      f"blend {r['ll_blend']:.4f}  ({verdict})")
+        finally:
+            con.close()
+        return 0
     if args.model_cmd == "props-backtest":
         from . import prop_backtest as PB
 

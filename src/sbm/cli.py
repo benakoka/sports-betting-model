@@ -242,6 +242,8 @@ def main(argv: list[str] | None = None) -> int:
     ppr.add_argument("--stats", default="points,rebounds,assists,threes,pra")
     ppr.add_argument("--days", type=float, default=2.0)
     ppr.add_argument("--no-store", action="store_true", help="print only")
+    sc = msub.add_parser("scorecard", help="score settled predictions vs Kalshi's price, store daily rows")
+    sc.add_argument("--days", type=int, default=3, help="ET game days to (re)score")
     from .paper.cli import add_parser as _paper_parser
     _paper_parser(sub)
     dash = sub.add_parser("dashboard", help="serve the phone dashboard")

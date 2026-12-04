@@ -42,6 +42,8 @@ class PredictionRefresher(threading.Thread):
             ("game model", [sys.executable, "-m", "sbm.cli", "model", "predict", "--days", "1.5"], game_every_s),
             ("prop model", [sys.executable, "-m", "sbm.cli", "model", "props-predict", "--days", "1.5"],
              props_every_s),
+            # score yesterday's settled predictions against Kalshi (cheap; reruns are idempotent)
+            ("scorecard", [sys.executable, "-m", "sbm.cli", "model", "scorecard", "--days", "3"], 6 * 3600),
         ]
         self.last_run: dict[str, float] = {}
         self.lookahead_h = lookahead_h
