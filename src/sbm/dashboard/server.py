@@ -39,7 +39,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from . import auth as pin_auth
-from . import data, live_view, paper
+from . import data, live_view, paper, spots
 from .teams import ImageCache
 
 log = logging.getLogger(__name__)
@@ -105,13 +105,20 @@ class App:
                 health = self._health(con)
                 pv = paper.view(con, self.db_path.parent, games)
                 health["alerts"] += paper.alerts(pv, data.now_ms())
+                props = live_view.props(con, self.prices, self.sport)
+                try:
+                    best = spots.spots(con, games, props, pv, data.now_ms())
+                except Exception:  # never let the spots panel take the app down
+                    log.exception("best spots failed")
+                    best = []
                 return {
                     "now_ms": data.now_ms(),
                     "health": health,
                     "games": games,
-                    "props": live_view.props(con, self.prices, self.sport),
+                    "props": props,
                     "news": data.news(con, self.sport, limit=40),
                     "paper": pv,
+                    "spots": best,
                 }
             if path == "/api/paper":
                 return paper.view(con, self.db_path.parent, live_view.board(con, self.sport))

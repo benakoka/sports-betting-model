@@ -234,3 +234,6 @@ body.noscroll { overflow: hidden; }
 .papercard { margin-top: 6px; }
 .box.now .act { margin-top: 6px; font-size: 15px; line-height: 1.4; }
 .mybets { margin-top: 14px; } .mybets h2 { margin-top: 0; }
+.pick .d.why { font-size: 12.5px; color: var(--ink); opacity: .8; margin-top: 2px; }
+.pick.skip { opacity: .7; } .pick.skip .val { background: var(--card2); color: var(--mut); }
+.pick.done .val { background: var(--card2); color: var(--ink); }

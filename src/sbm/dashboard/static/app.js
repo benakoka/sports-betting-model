@@ -149,18 +149,23 @@ function newsCard(n) {
 function viewToday(d) {
   const live = d.games.filter((g) => g.state === "live"), pre = d.games.filter((g) => g.state === "pre"), fin = d.games.filter((g) => g.state === "final");
   let h = "";
-  // Best spots: only where a model has a real edge after the price.
-  const spots = [];
-  d.games.filter((g) => g.state === "pre").forEach((g) => ["home", "away"].forEach((k) => {
-    const s = g[k]; if (s.edge != null && s.edge >= .03) spots.push({ e: s.edge, html: `<button class="pick" data-game="${esc(g.key)}">${logo(s.team, 44)}<div class="what"><div class="t">${esc(s.team.name)} to win</div><div class="d">Model ${pc(s.model)} · Kalshi ${pc(s.ask)}</div></div><span class="val good">+${Math.round(s.edge * 100)}¢</span></button>` });
-  }));
-  d.props.filter((p) => p.game_state === "pre" && p.edge != null && p.edge >= .03).forEach((p) => spots.push({ e: p.edge, html: `<button class="pick" data-game="${esc(p.game_key)}">${photo(p, 44)}<div class="what"><div class="t">${esc(p.player)} ${p.line}+ ${esc(p.stat_label)}</div><div class="d">${p.projection != null ? "Projects " + Number(p.projection).toFixed(1) + " · " : ""}Model ${pc(p.model)} · Kalshi ${pc(p.ask)}</div></div><span class="val good">+${Math.round(p.edge * 100)}¢</span></button>` }));
   h += paperCard(d.paper);
   if (live.length) h += `<h2>Live now <span class="count">${live.length}</span></h2>${live.map(gameCard).join("")}`;
   const close = d.props.filter((p) => p.game_state === "live" && p.current != null && p.line && !p.hit && !p.stat.endsWith("double") && p.current / p.line >= .6)
     .sort((a, b) => b.current / b.line - a.current / a.line).slice(0, 6);
   if (close.length) h += `<h2>Props close to hitting</h2>` + close.map((p) => `<button class="pick" data-game="${esc(p.game_key)}">${photo(p, 44)}<div class="what"><div class="t">${esc(p.player)} ${p.line}+ ${esc(p.stat_label)}</div><div class="d">Has ${p.current} · needs ${p.line - p.current} more · Kalshi ${pc(p.chance)}</div><div class="prog"><i style="width:${(p.current / p.line) * 100}%"></i></div></div></button>`).join("");
-  if (spots.length) h += `<h2>Best spots right now</h2>${spots.sort((a, b) => b.e - a.e).slice(0, 5).map((s) => s.html).join("")}`;
+  // Best spots, scored by the paper bot's own rules (server: spots.py): the edge
+  // is after blending the model with Kalshi and paying the fee, and each line
+  // says what the bot is doing about it.
+  const sp = (d.spots || []).filter((x) => x.status !== "gap").slice(0, 5).concat((d.spots || []).filter((x) => x.status === "gap").slice(0, 2));
+  if (sp.length) h += `<h2>Best spots right now</h2><div class="small mut" style="margin:-4px 2px 10px">Edge is the bot's own estimate after fees.</div>` + sp.map((x) => {
+    const pic = x.kind === "prop" ? photo({ photo: x.photo, initials: x.initials, team: x.team }, 44) : logo(x.team, 44);
+    const cls = x.status === "gap" || x.status === "injury" ? "skip" : x.status === "bet" || x.status === "held" ? "done" : "";
+    const info = x.kind === "prop" && x.projection != null ? `Projects ${Number(x.projection).toFixed(1)} · ` : "";
+    return `<button class="pick ${cls}" data-game="${esc(x.game_key)}">${pic}<div class="what"><div class="t">${esc(x.title)}</div>
+      <div class="d">${info}Model ${pc(x.p)} · Kalshi ${pc(x.mid)}</div><div class="d why">${esc(x.reason)}</div></div>
+      <span class="val ${cls ? "" : "good"}">+${Math.round(x.edge * 100)}¢</span></button>`;
+  }).join("");
   const news = d.news.slice(0, 2);
   if (news.length) h += `<h2>Latest news</h2>${news.map(newsCard).join("")}`;
   const soon = pre.filter((g) => g.tip_ms && g.tip_ms - Date.now() < 30 * 3600e3);
