@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# One-time (and re-runnable) setup for the sbm server. Run as root on the server:
+#   bash setup_server.sh /root/sbm.tar.gz
+# Idempotent: re-running with a new tarball updates the code and restarts the
+# logger, keeping data/ and .env.
+set -euo pipefail
+TARBALL="${1:-/root/sbm.tar.gz}"
+APP=/opt/sports-betting-model
+export DEBIAN_FRONTEND=noninteractive
+
+echo "== packages"
+apt-get update -q
+apt-get install -y -q python3-venv python3-pip ufw fail2ban unattended-upgrades sqlite3 curl
+
+echo "== ssh: keys only"
+cat >/etc/ssh/sshd_config.d/00-sbm-hardening.conf <<'EOF'
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin prohibit-password
+EOF
+sshd -t && (systemctl reload ssh || systemctl reload sshd)
+
+echo "== firewall: only SSH in"
+ufw default deny incoming
+ufw default allow outgoing
+ufw allow OpenSSH
+ufw --force enable
+
+echo "== automatic security updates"
+dpkg-reconfigure -f noninteractive unattended-upgrades || true
+systemctl enable --now fail2ban
+
+echo "== swap (2 GB) for headroom"
+if ! swapon --show | grep -q /swapfile; then
+  fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
+  grep -q /swapfile /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+fi
+
+echo "== keep logs bounded"
+mkdir -p /etc/systemd/journald.conf.d
+printf '[Journal]\nSystemMaxUse=500M\n' >/etc/systemd/journald.conf.d/sbm.conf
+systemctl restart systemd-journald
+
+echo "== app user and code"
+id sbm >/dev/null 2>&1 || useradd --system --create-home --home-dir /home/sbm --shell /usr/sbin/nologin sbm
+mkdir -p "$APP"
+tmp=$(mktemp -d)
+tar -xzf "$TARBALL" -C "$tmp"
+# Replace code, keep data/ , .env and .venv
+rsync -a --delete --exclude data/ --exclude .env --exclude .venv/ "$tmp/sports-betting-model/" "$APP/" 2>/dev/null || {
+  apt-get install -y -q rsync
+  rsync -a --delete --exclude data/ --exclude .env --exclude .venv/ "$tmp/sports-betting-model/" "$APP/"
+}
+rm -rf "$tmp"
+mkdir -p "$APP/data"
+[ -f "$APP/.env" ] || cp "$APP/.env.example" "$APP/.env"
+chmod 600 "$APP/.env"
+chown -R sbm:sbm "$APP"
+
+echo "== python env"
+sudo -u sbm python3 -m venv "$APP/.venv"
+sudo -u sbm "$APP/.venv/bin/pip" install -q --upgrade pip
+sudo -u sbm "$APP/.venv/bin/pip" install -q "$APP"
+
+echo "== systemd service"
+cp "$APP/deploy/sbm-logger.service" /etc/systemd/system/sbm-logger.service
+systemctl daemon-reload
+systemctl enable sbm-logger
+systemctl restart sbm-logger
+
+echo "== Kalshi reachability from this server"
+curl -s -o /dev/null -w "exchange/status HTTP %{http_code}\n" https://external-api.kalshi.com/trade-api/v2/exchange/status || true
+
+sleep 20
+systemctl --no-pager status sbm-logger | head -15
+journalctl -u sbm-logger --no-pager -n 30
+echo "== done"
