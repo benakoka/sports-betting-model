@@ -57,10 +57,12 @@ function photo(p, s = 48) {
 function stateTag(g) {
   if (g.state === "live") return `<span class="live">LIVE</span> <span>${qtr(g)} · ${esc(g.clock || "")}</span>`;
   if (g.state === "final") return `<span class="final">FINAL</span>`;
+  if (g.state === "off") return `<span class="final">POSTPONED</span>`;
   return `<span>${g.tip_ms ? day(g.tip_ms) + " · " + time(g.tip_ms) : ""}</span>`;
 }
 function verdict(g) {
   const h = g.home, a = g.away;
+  if (g.state === "off") return "Postponed or cancelled";
   if (g.state === "final") {
     const w = (g.score.home ?? 0) > (g.score.away ?? 0) ? h : a;
     return `${w.team.name} won`;
@@ -71,14 +73,14 @@ function verdict(g) {
   return `Model likes the ${(diff > 0 ? h : a).team.name} more`;
 }
 function gameCard(g) {
-  const live = g.state !== "pre", sc = g.score;
+  const live = g.state === "live" || g.state === "final", sc = g.score;
   const side = (s, k) => {
     const lost = g.state === "final" && sc[k] != null && sc[k] < sc[k === "home" ? "away" : "home"];
     const big = live && sc[k] != null ? `${sc[k]}<small>${g.state === "live" ? pc(s.chance) + " to win" : "&nbsp;"}</small>` : `${pc(s.chance)}<small>to win</small>`;
     return `<div class="team${lost ? " lost" : ""}">${logo(s.team)}<div class="nm cond">${esc(s.team.name)}<small>${esc(s.team.city || "")}${k === "home" ? " · home" : ""}</small></div><div class="big num">${big}</div></div>`;
   };
   const pa = g.away.chance, ph = g.home.chance;
-  const tug = pa != null && ph != null && g.state !== "final" ? `<div class="tug"><i style="width:${(pa / (pa + ph)) * 100}%;background:${esc(g.away.team.color || "#888")}"></i><i style="flex:1;background:${esc(g.home.team.color || "#888")}"></i></div>` : "";
+  const tug = pa != null && ph != null && (g.state === "pre" || g.state === "live") ? `<div class="tug"><i style="width:${(pa / (pa + ph)) * 100}%;background:${esc(g.away.team.color || "#888")}"></i><i style="flex:1;background:${esc(g.home.team.color || "#888")}"></i></div>` : "";
   return `<button class="game" data-game="${esc(g.key)}">
     <div class="top">${stateTag(g)}<span>${g.state === "pre" ? "Kalshi odds" : ""}</span></div>
     ${side(g.away, "away")}${side(g.home, "home")}${tug}
@@ -108,7 +110,7 @@ function playerCards(props, statFilter, limit = 80) {
     lines.sort((a, b) => (STAT_ORDER[a.stat] ?? 9) - (STAT_ORDER[b.stat] ?? 9) || a.line - b.line);
     return { p, lines, game: g[p.game_key] };
   });
-  const rank = { live: 0, pre: 1, final: 2 };
+  const rank = { live: 0, pre: 1, final: 2, off: 3 };
   cards.sort((a, b) => (rank[a.p.game_state] - rank[b.p.game_state]) || ((a.game || {}).tip_ms - (b.game || {}).tip_ms) || String(a.p.player).localeCompare(String(b.p.player)));
   return cards.slice(0, limit).map(({ p, lines, game }) => {
     const sl = p.stat_label;
@@ -163,7 +165,12 @@ function viewToday(d) {
   if (soon.length) h += `<h2>Coming up</h2>${soon.map(gameCard).join("")}`;
   else if (pre.length) h += `<h2>Next games</h2>${pre.filter((g) => dkey(g.tip_ms) === dkey(pre[0].tip_ms)).map(gameCard).join("")}`;
   if (fin.length) h += `<h2>Final</h2>${fin.map(gameCard).join("")}`;
-  return h || `<div class="empty">No games right now.</div>`;
+  if (!live.length && !pre.length && !fin.length) {
+    h += `<div class="empty">No NBA games right now.</div>`;
+  } else if (!live.length && !soon.length && !pre.length) {
+    h += `<div class="empty">No more games scheduled this week.</div>`;
+  }
+  return h;
 }
 function viewGames(d) {
   if (!d.games.length) return `<div class="empty">No NBA games this week.</div>`;
@@ -209,7 +216,7 @@ function doneBet(b) {
     <div class="amt"><b class="num ${tone(b.pnl)}">${susd(b.pnl)}</b></div></div>`;
 }
 function equityChart(pts, start) {
-  if (!pts || pts.length < 2) return `<div class="small mut" style="margin-top:10px">The chart fills in as the account trades.</div>`;
+  if (!pts || pts.length < 2 || pts.every((p) => Math.abs(p[1] - start) < 0.005)) return `<div class="small mut" style="margin:10px 0 2px">The chart fills in once the bot starts betting.</div>`;
   const W = 340, H = 120, xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]).concat([start]);
   const x0 = xs[0], x1 = xs[xs.length - 1], lo = Math.min(...ys), hi = Math.max(...ys), pad = (hi - lo) * .12 || 1;
   const X = (x) => (x - x0) / (x1 - x0 || 1) * W, Y = (y) => 6 + (hi + pad - y) / (hi - lo + 2 * pad) * (H - 12);
@@ -226,7 +233,7 @@ function paperCard(pp) {  // small summary for the Tonight tab
   const a = pp.account;
   return `<button class="pick papercard" data-tab="bets"><div class="what"><div class="d">Paper account · fake money</div>
     <div class="t num" style="font-size:24px">${usd(a.equity)}</div></div>
-    <div class="amt"><b class="num ${tone(a.pnl)}">${susd(a.pnl)}</b><small>${pp.stats.open} open bet${pp.stats.open === 1 ? "" : "s"}${a.status === "paused" ? " · paused" : ""}</small></div></button>`;
+    <div class="amt"><b class="num ${tone(a.pnl)}">${Math.abs(a.pnl) < 0.005 ? "Even" : susd(a.pnl)}</b><small>${pp.stats.open} open bet${pp.stats.open === 1 ? "" : "s"}${a.status === "paused" ? " · paused" : ""}</small></div></button>`;
 }
 function viewBets(d) {
   const pp = d.paper;
@@ -238,7 +245,7 @@ function viewBets(d) {
   let h = `<div class="box hero2">
     <div class="row"><span class="d">Paper account · fake money</span><span class="pill ${paused && !pend ? "warn" : pend ? "" : "good"}"><i></i>${stateTxt}</span></div>
     <div class="eqv num">${usd(a.equity)}</div>
-    <div class="chg ${tone(a.pnl)}">${susd(a.pnl)}${a.pnl_pct != null ? ` (${a.pnl >= 0 ? "+" : "−"}${Math.abs(a.pnl_pct * 100).toFixed(1)}%)` : ""} <span class="mut">since ${esc(a.created_ms ? new Date(a.created_ms).toLocaleDateString([], { month: "short", day: "numeric" }) : "start")}</span></div>
+    <div class="chg ${tone(a.pnl)}">${Math.abs(a.pnl) < 0.005 ? "Even" : susd(a.pnl) + (a.pnl_pct != null ? ` (${a.pnl >= 0 ? "+" : "−"}${Math.abs(a.pnl_pct * 100).toFixed(1)}%)` : "")} <span class="mut">since ${esc(a.created_ms ? new Date(a.created_ms).toLocaleDateString([], { month: "short", day: "numeric" }) : "start")}</span></div>
     ${equityChart(pp.equity, a.start_cash)}
     <div class="ctl"><button class="btn ${paused ? "go" : ""}" id="pauseBtn" ${pend ? "disabled" : ""}>${paused ? "Resume betting" : "Pause betting"}</button></div></div>`;
   if (a.halt_reason) h += `<div class="alert warn">${esc(a.halt_reason)}</div>`;
@@ -365,7 +372,7 @@ function boxTab(team, det) {
 function oddsTab(g) {
   const a = g.away, h = g.home;
   const row = (s) => `<div class="row">${logo(s.team, 26)}<span style="flex:1">${esc(s.team.name)}</span><span>${s.model != null ? `Model <b>${pc(s.model)}</b> · ` : ""}Kalshi <b>${pc(s.chance)}</b></span></div>`;
-  return `${g.state !== "final" ? `<div class="box"><div class="row"><b>Chance to win</b><span class="mut small">${h.model != null ? "Model vs Kalshi" : "Kalshi price"}</span></div>${row(h)}${row(a)}
+  return `${g.state === "pre" || g.state === "live" ? `<div class="box"><div class="row"><b>Chance to win</b><span class="mut small">${h.model != null ? "Model vs Kalshi" : "Kalshi price"}</span></div>${row(h)}${row(a)}
       <div class="fig"><svg id="chart"></svg></div><div class="small mut">${esc(h.team.name)} win chance on Kalshi</div></div>` : `<div class="empty">Betting on this game is closed.</div>`}
     ${g.spread || g.total ? `<div class="box"><b>Margin and total</b>
       ${g.spread ? `<div class="row"><span>${esc(g.spread.text)}</span><b>${pc(g.spread.chance)}</b></div>` : ""}
@@ -376,13 +383,13 @@ function gameSheet(key) {
   const g = S.d.games.find((x) => x.key === key); if (!g) return "";
   const a = g.away, h = g.home, sc = g.score, det = S.detail && S.detail.key === key ? S.detail : null;
   const strip = dayGames(dkey(g.tip_ms || Date.now())).map((x) => {
-    const st = x.state === "live" ? `<span class="live-s">${qtr(x)} ${esc(x.clock || "")}</span>` : x.state === "final" ? "Final" : esc(time(x.tip_ms));
-    const mid = x.state === "pre" ? "vs" : `${x.score.away ?? 0}-${x.score.home ?? 0}`;
+    const st = x.state === "live" ? `<span class="live-s">${qtr(x)} ${esc(x.clock || "")}</span>` : x.state === "final" ? "Final" : x.state === "off" ? "Postponed" : esc(time(x.tip_ms));
+    const mid = x.state === "pre" || x.state === "off" ? "vs" : `${x.score.away ?? 0}-${x.score.home ?? 0}`;
     return `<button data-game="${esc(x.key)}" class="${x.key === key ? "on" : ""}"><div class="s">${st}</div><div class="sc">${logo(x.away.team, 22)}${esc(mid)}${logo(x.home.team, 22)}</div></button>`;
   }).join("");
-  const live = g.state !== "pre";
+  const live = g.state === "live" || g.state === "final";
   const lostA = g.state === "final" && sc.away < sc.home, lostH = g.state === "final" && sc.home < sc.away;
-  const mid = g.state === "live" ? `<span class="live">LIVE</span><b>${qtr(g)} · ${esc(g.clock || "")}</b>` : g.state === "final" ? `<b>Final</b>${esc(new Date(g.tip_ms).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" }))}` : `<b>${esc(time(g.tip_ms))}</b>${esc(day(g.tip_ms))}`;
+  const mid = g.state === "live" ? `<span class="live">LIVE</span><b>${qtr(g)} · ${esc(g.clock || "")}</b>` : g.state === "final" ? `<b>Final</b>${esc(new Date(g.tip_ms).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" }))}` : g.state === "off" ? `<b>Postponed</b>${esc(day(g.tip_ms))}` : `<b>${esc(time(g.tip_ms))}</b>${esc(day(g.tip_ms))}`;
   const pts = (s, k, lost) => `<div><div class="pts num${lost ? " lost" : ""}${live ? "" : " pct"}">${live ? esc(sc[k] ?? 0) : pc(s.chance)}</div><span class="tn">${esc(s.team.name)}</span></div>`;
   const tabs = [["plays", "Plays"], ["props", "Props"], ["odds", "Odds"], [a.team.code, a.team.code], [h.team.code, h.team.code]];
   let body;

@@ -139,6 +139,7 @@ def live_games(con: sqlite3.Connection) -> dict[str, dict]:
         status = (d["status"] or "").lower()
         d["state"] = ("final" if status in ("closed", "final", "complete") or d["final_ms"]
                       else "live" if status in ("inprogress", "in_progress", "live", "halftime")
+                      else "off" if status in ("postponed", "cancelled", "canceled", "suspended", "forfeit")
                       else "pre")
         out[d["game_key"]] = d
     return out
@@ -278,6 +279,8 @@ def board(con: sqlite3.Connection, sport: str = "nba") -> list[dict]:
             sides["home"]["edge"] = pred.get("home_edge_at_ask")
             sides["away"]["edge"] = pred.get("away_edge_at_ask")
         tip = live.get("start_ms") or ((mk.get("when_ms") or 0) - int(2.5 * 3_600_000)) or None
+        if not live and tip and tip < now - 6 * 3_600_000:
+            continue  # long over, but the live feed never saw it: no score to show
         out.append({
             "key": key, "tip_ms": tip, "state": live.get("state", "pre"),
             "period": live.get("period"), "clock": live.get("clock"),
@@ -288,7 +291,7 @@ def board(con: sqlite3.Connection, sport: str = "nba") -> list[dict]:
             "spread": _plain_line(mk.get("spread_line")), "total": _plain_line(mk.get("total_line")),
             "model_total": pred.get("pred_total") if pred else None,
         })
-    order = {"live": 0, "pre": 1, "final": 2}
+    order = {"live": 0, "pre": 1, "final": 2, "off": 3}
     out.sort(key=lambda g: (order[g["state"]], (g["tip_ms"] or 0) * (-1 if g["state"] == "final" else 1)))
     return out
 
