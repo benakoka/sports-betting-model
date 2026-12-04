@@ -34,6 +34,13 @@ def _env_float(name: str, default: float) -> float:
     return float(os.environ.get(name, default))
 
 
+# Logged by default: game lines plus the main prop stats. Logging every prop
+# series (steals, blocks, double-doubles...) roughly doubles disk growth on a
+# 55 GB server. Set SBM_MARKET_KINDS to override ("prop_*" for all props, or an
+# empty value for everything).
+DEFAULT_MARKET_KINDS = "game,spread,total,prop_points,prop_rebounds,prop_assists,prop_threes,prop_pra"
+
+
 @dataclass(slots=True)
 class Settings:
     sports: list[str] = field(default_factory=lambda: ["nba"])
@@ -86,7 +93,7 @@ class Settings:
         key_path = env.get("KALSHI_PRIVATE_KEY_PATH")
         return cls(
             sports=[s.strip().lower() for s in env.get("SBM_SPORTS", "nba").split(",") if s.strip()],
-            market_kinds=[k.strip() for k in env.get("SBM_MARKET_KINDS", "").split(",") if k.strip()],
+            market_kinds=[k.strip() for k in env.get("SBM_MARKET_KINDS", DEFAULT_MARKET_KINDS).split(",") if k.strip()],
             db_path=Path(env.get("SBM_DB_PATH", "data/market_data.sqlite3")),
             kalshi_env=kalshi_env,
             kalshi_api_key_id=env.get("KALSHI_API_KEY_ID") or None,

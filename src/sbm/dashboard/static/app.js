@@ -3,7 +3,7 @@
 "use strict";
 {
 const S = { tab: "today", d: null, at: 0, err: null, stat: "all", q: "", openGame: null, sheet: null,
-            day: null, gtab: "plays", detail: null, allPlays: false,
+            day: null, gtab: "plays", detail: null, allPlays: false, allSettled: false, allLog: false, confirmReset: false, hist: {},
             seenNews: Number(get("seenNews") || 0) };
 function get(k) { try { return localStorage.getItem(k); } catch { return null; } }
 function put(k, v) { try { localStorage.setItem(k, v); } catch {} }
@@ -25,6 +25,10 @@ function ago(ms) {
   const s = Math.max(0, (Date.now() - ms) / 1000);
   return s < 60 ? `${Math.round(s)}s ago` : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago`;
 }
+const usd = (v) => (v == null ? "–" : (v < 0 ? "−$" : "$") + Math.abs(v).toFixed(2));
+const susd = (v) => (v == null ? "–" : (v > 0 ? "+" : v < 0 ? "−" : "") + "$" + Math.abs(v).toFixed(2));
+const cents = (p) => (p == null ? "–" : Math.round(p * 100) + "¢");
+const tone = (v) => (v > 0.004 ? "up" : v < -0.004 ? "down" : "");
 const gb = (n) => (n / 1073741824).toFixed(1) + " GB";
 const dkey = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
 function gameDays() { return [...new Set((S.d.games || []).filter((g) => g.tip_ms).map((g) => dkey(g.tip_ms)))].sort(); }
@@ -81,6 +85,7 @@ function gameCard(g) {
     <div class="say"><span>${esc(verdict(g))}</span><b>Details ›</b></div></button>`;
 }
 
+const STAT_ORDER = { points: 0, rebounds: 1, assists: 2, threes: 3, pra: 4, steals: 5, blocks: 6, double_double: 7, triple_double: 8 };
 // One card per player, lines for the chosen stat (or each stat's main line).
 function playerCards(props, statFilter, limit = 80) {
   const by = new Map();
@@ -100,7 +105,7 @@ function playerCards(props, statFilter, limit = 80) {
       }
       lines = [...best.values()];
     }
-    lines.sort((a, b) => a.stat.localeCompare(b.stat) || a.line - b.line);
+    lines.sort((a, b) => (STAT_ORDER[a.stat] ?? 9) - (STAT_ORDER[b.stat] ?? 9) || a.line - b.line);
     return { p, lines, game: g[p.game_key] };
   });
   const rank = { live: 0, pre: 1, final: 2 };
@@ -113,7 +118,7 @@ function playerCards(props, statFilter, limit = 80) {
       const fin = l.game_state === "final", cls = l.hit ? "hit" : fin && l.hit === false ? "miss" : "";
       const prog = l.current != null && l.line && !l.hit && l.game_state === "live" ? `<span class="bar" style="width:${Math.min(100, (l.current / l.line) * 100)}%"></span>` : "";
       const label = l.stat.endsWith("double") ? l.stat_label : `${l.line}+ ${l.stat_label}`;
-      const status = l.current != null && l.game_state !== "pre" && !l.stat.endsWith("double") ? `${l.current} of ${l.line}` : `Kalshi ${pc(l.chance)}`;
+      const status = l.current != null && l.game_state !== "pre" && !l.stat.endsWith("double") ? `${l.current} of ${l.line}${l.game_state === "live" && !l.hit && l.chance != null ? ` · ${pc(l.chance)}` : ""}` : `Kalshi ${pc(l.chance)}`;
       const edge = l.edge != null && l.edge >= .03 ? `<div class="edge">Model ${pc(l.model)} · +${Math.round(l.edge * 100)}¢</div>` : "";
       return `<div class="ln ${cls}"><div class="l">${esc(label)}</div><div class="p">${esc(status)}</div>${edge}${prog}</div>`;
     }).join("");
@@ -133,7 +138,7 @@ function newsCard(n) {
   return `<div class="news">${logo(t, 40)}<div style="flex:1">
     <div class="row" style="justify-content:flex-start;gap:8px;flex-wrap:wrap"><span class="h">${esc(n.player || n.team || "")}</span>${n.status ? `<span class="st ${stClass(n.status)}">${esc(n.status)}</span>` : ""}</div>
     <div>${esc(n.headline || "")}</div>
-    <div class="d">${n.prev_status ? `Was ${esc(n.prev_status)} · ` : ""}${esc(n.source || "")} · ${ago(n.detected_ms || n.ts_ms)}${link}</div></div></div>`;
+    <div class="d">${n.prev_status && String(n.prev_status).toLowerCase() !== String(n.status || "").toLowerCase() ? `Was ${esc(String(n.prev_status).toLowerCase())} · ` : ""}${esc(srcName(n.source))} · ${ago(n.detected_ms || n.ts_ms)}${link}</div></div></div>`;
 }
 
 // ---------- tabs ----------
@@ -146,6 +151,7 @@ function viewToday(d) {
     const s = g[k]; if (s.edge != null && s.edge >= .03) spots.push({ e: s.edge, html: `<button class="pick" data-game="${esc(g.key)}">${logo(s.team, 44)}<div class="what"><div class="t">${esc(s.team.name)} to win</div><div class="d">Model ${pc(s.model)} · Kalshi ${pc(s.ask)}</div></div><span class="val good">+${Math.round(s.edge * 100)}¢</span></button>` });
   }));
   d.props.filter((p) => p.game_state === "pre" && p.edge != null && p.edge >= .03).forEach((p) => spots.push({ e: p.edge, html: `<button class="pick" data-game="${esc(p.game_key)}">${photo(p, 44)}<div class="what"><div class="t">${esc(p.player)} ${p.line}+ ${esc(p.stat_label)}</div><div class="d">${p.projection != null ? "Projects " + Number(p.projection).toFixed(1) + " · " : ""}Model ${pc(p.model)} · Kalshi ${pc(p.ask)}</div></div><span class="val good">+${Math.round(p.edge * 100)}¢</span></button>` }));
+  h += paperCard(d.paper);
   if (live.length) h += `<h2>Live now <span class="count">${live.length}</span></h2>${live.map(gameCard).join("")}`;
   const close = d.props.filter((p) => p.game_state === "live" && p.current != null && p.line && !p.hit && !p.stat.endsWith("double") && p.current / p.line >= .6)
     .sort((a, b) => b.current / b.line - a.current / a.line).slice(0, 6);
@@ -173,13 +179,119 @@ function viewPlayers(d) {
     ${playerCards(props, S.stat)}`;
 }
 function viewNews(d) {
-  return d.news.length ? d.news.map(newsCard).join("") : `<div class="empty">No injury or lineup news yet.</div>`;
+  return d.news.length ? `<div style="height:8px"></div>` + d.news.map(newsCard).join("") : `<div class="empty">No injury or lineup news yet.</div>`;
+}
+
+
+// ---------- paper betting ----------
+function betPic(b, s = 44) {
+  if (b.player_id || b.player_name) return photo({ photo: b.photo, initials: b.initials, team: b.team || null }, s);
+  return b.team ? logo(b.team, s) : `<span class="logo" style="--s:${s}px"></span>`;
+}
+function betWhen(b) {
+  if (b.game_state === "live") return `<span class="live">LIVE</span> ${b.period ? qtr(b) : ""} ${esc(b.clock || "")}`;
+  if (b.game_state === "final") return "Game over · settling";
+  return b.tip_ms ? `${day(b.tip_ms)} · ${time(b.tip_ms)}` : "";
+}
+function openBet(b) {
+  const pnl = b.unrealized;
+  return `<button class="bet" ${b.game_key ? `data-game="${esc(b.game_key)}"` : ""}>${betPic(b)}<div class="what">
+      <div class="t">${esc(b.title)}</div>
+      <div class="d">${esc((b.side || "yes").toUpperCase())} · ${b.count} at ${cents(b.avg_price)} · ${betWhen(b)}</div>
+      <div class="d sm">${esc(b.strategy_label || "")}${b.model_p != null ? ` · model ${pc(b.model_p)}` : ""}${b.mark_price != null ? ` · sells for ${cents(b.mark_price)} now` : ""}</div></div>
+    <div class="amt"><b class="num ${tone(pnl)}">${pnl == null ? usd(b.cost) : susd(pnl)}</b><small>to win ${usd(b.to_win)}</small></div></button>`;
+}
+function doneBet(b) {
+  const won = (b.pnl || 0) > 0, push = !b.pnl;
+  const tag = b.status === "closed" ? `<span class="st">Sold</span>` : push ? `<span class="st">Push</span>` : won ? `<span class="st good">Won</span>` : `<span class="st bad">Lost</span>`;
+  return `<div class="bet">${betPic(b, 40)}<div class="what"><div class="t">${esc(b.title)} ${tag}</div>
+      <div class="d">${esc((b.side || "yes").toUpperCase())} · ${b.count} at ${cents(b.avg_price)} · ${b.closed_ms ? ago(b.closed_ms) : ""}</div></div>
+    <div class="amt"><b class="num ${tone(b.pnl)}">${susd(b.pnl)}</b></div></div>`;
+}
+function equityChart(pts, start) {
+  if (!pts || pts.length < 2) return `<div class="small mut" style="margin-top:10px">The chart fills in as the account trades.</div>`;
+  const W = 340, H = 120, xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]).concat([start]);
+  const x0 = xs[0], x1 = xs[xs.length - 1], lo = Math.min(...ys), hi = Math.max(...ys), pad = (hi - lo) * .12 || 1;
+  const X = (x) => (x - x0) / (x1 - x0 || 1) * W, Y = (y) => 6 + (hi + pad - y) / (hi - lo + 2 * pad) * (H - 12);
+  const d = pts.map((p, i) => `${i ? "L" : "M"}${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join("");
+  const up = pts[pts.length - 1][1] >= start, c = up ? "var(--good)" : "var(--bad)";
+  return `<svg class="eq" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-label="Account value over time">
+    <line x1="0" x2="${W}" y1="${Y(start)}" y2="${Y(start)}" stroke="var(--mut)" stroke-dasharray="3 4" stroke-width="1" vector-effect="non-scaling-stroke" opacity=".6"/>
+    <path d="${d} L${W},${H} L0,${H}Z" fill="${c}" opacity=".12"/>
+    <path d="${d}" fill="none" stroke="${c}" stroke-width="2.2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/></svg>
+    <div class="row small mut" style="margin-top:4px"><span>${esc(day(x0))}</span><span>dashed line = ${usd(start)} start</span><span>now</span></div>`;
+}
+function paperCard(pp) {  // small summary for the Tonight tab
+  if (!pp || !pp.exists) return "";
+  const a = pp.account;
+  return `<button class="pick papercard" data-tab="bets"><div class="what"><div class="d">Paper account · fake money</div>
+    <div class="t num" style="font-size:24px">${usd(a.equity)}</div></div>
+    <div class="amt"><b class="num ${tone(a.pnl)}">${susd(a.pnl)}</b><small>${pp.stats.open} open bet${pp.stats.open === 1 ? "" : "s"}${a.status === "paused" ? " · paused" : ""}</small></div></button>`;
+}
+function viewBets(d) {
+  const pp = d.paper;
+  if (!pp || !pp.exists) return `<div class="box hero2"><div class="d">Paper account · fake money</div><div class="eqv num">$100.00</div>
+      <p class="mut" style="margin:8px 0 0">The bot will bet a fake $100 exactly as it would on Kalshi: same prices, same fees. Its bets, wins and losses will show up here once it's running.</p></div>`;
+  const a = pp.account, st = pp.stats;
+  const paused = a.status === "paused", pend = a.pending;
+  const stateTxt = pend === "paused" ? "Pausing…" : pend === "running" ? "Starting…" : pend === "reset" ? "Resetting…" : paused ? "Paused" : "Running";
+  let h = `<div class="box hero2">
+    <div class="row"><span class="d">Paper account · fake money</span><span class="pill ${paused && !pend ? "warn" : pend ? "" : "good"}"><i></i>${stateTxt}</span></div>
+    <div class="eqv num">${usd(a.equity)}</div>
+    <div class="chg ${tone(a.pnl)}">${susd(a.pnl)}${a.pnl_pct != null ? ` (${a.pnl >= 0 ? "+" : "−"}${Math.abs(a.pnl_pct * 100).toFixed(1)}%)` : ""} <span class="mut">since ${esc(a.created_ms ? new Date(a.created_ms).toLocaleDateString([], { month: "short", day: "numeric" }) : "start")}</span></div>
+    ${equityChart(pp.equity, a.start_cash)}
+    <div class="ctl"><button class="btn ${paused ? "go" : ""}" id="pauseBtn" ${pend ? "disabled" : ""}>${paused ? "Resume betting" : "Pause betting"}</button></div></div>`;
+  if (a.halt_reason) h += `<div class="alert warn">${esc(a.halt_reason)}</div>`;
+  if (a.activity) h += `<div class="box now"><div class="row"><b>Right now</b><span class="mut small">${ago(a.updated_ms)}</span></div><div class="act">${esc(a.activity)}</div></div>`;
+  const wl = st.wins + st.losses;
+  h += `<div class="stats">
+    <div><b class="num">${usd(a.cash)}</b><span>Cash</span></div>
+    <div><b class="num">${usd(a.open_value)}</b><span>Bets, if sold now</span></div>
+    <div><b class="num">${wl ? `${st.wins}–${st.losses}` : "–"}</b><span>Won–lost</span></div>
+    <div><b class="num">${st.win_rate != null ? Math.round(st.win_rate * 100) + "%" : "–"}</b><span>Win rate</span></div>
+    <div><b class="num ${tone(st.roi)}">${st.roi != null ? (st.roi >= 0 ? "+" : "−") + Math.abs(st.roi * 100).toFixed(1) + "%" : "–"}</b><span>Return (ROI)</span></div>
+    <div><b class="num">${usd(a.fees_paid)}</b><span>Kalshi fees</span></div></div>`;
+  if ((pp.orders || []).length) h += `<h2>Waiting to fill <span class="count">${pp.orders.length}</span></h2>` + pp.orders.map((o) => `<div class="bet">${betPic(o, 40)}<div class="what">
+      <div class="t">${esc(o.title || o.player_name || o.ticker)}</div>
+      <div class="d">${esc((o.side || "yes").toUpperCase())} · ${o.left} at ${cents(o.price)} or better${o.filled ? ` · ${o.filled} filled` : ""}${o.expires_ms ? ` · ends ${esc(time(o.expires_ms))}` : ""}</div>
+      ${o.reason ? `<div class="d sm">${esc(o.reason)}</div>` : ""}</div><div class="amt"><b class="num">${usd(o.reserved)}</b><small>set aside</small></div></div>`).join("");
+  h += `<h2>Open bets <span class="count">${pp.open.length}</span></h2>` + (pp.open.map(openBet).join("") || `<div class="empty">No open bets. The bot bets when the model beats Kalshi's price by enough to cover fees.</div>`);
+  if (pp.settled.length) h += `<h2>Settled <span class="count">${pp.settled.length}</span></h2>` + pp.settled.slice(0, S.allSettled ? 100 : 8).map(doneBet).join("") +
+    (pp.settled.length > 8 ? `<div class="toggle"><button id="moreSettled">${S.allSettled ? "Show fewer" : `Show all ${pp.settled.length}`}</button></div>` : "");
+  if (st.by_strategy && st.by_strategy.length) h += `<h2>By strategy</h2><div class="box">${st.by_strategy.map((x) => `<div class="row"><span>${esc(x.label)} <span class="mut small">· ${x.bets} bet${x.bets === 1 ? "" : "s"}, ${x.wins} won</span></span><b class="num ${tone(x.pnl)}">${susd(x.pnl)}</b></div>`).join("")}</div>`;
+  if (pp.log.length) h += `<h2>What the bot is doing</h2><div class="box log">${pp.log.slice(0, S.allLog ? 60 : 8).map((l) => `<div class="lg ${esc(l.level)}"><i></i><div><div>${esc(l.message)}</div><div class="mut small">${ago(l.ts_ms)}</div></div></div>`).join("")}
+    ${pp.log.length > 8 ? `<div class="toggle"><button id="moreLog">${S.allLog ? "Show less" : "Show more"}</button></div>` : ""}</div>`;
+  const SL = { game_model: "Game winner model", prop_model: "Player prop model", inprop_model: "In-game prop model" };
+  const nice = (v) => typeof v === "number" && v < 1 && v > 0 ? Math.round(v * 1000) / 10 + "%" : Array.isArray(v) ? v.map((x) => SL[x] || x).join(", ") : typeof v === "object" && v ? JSON.stringify(v) : String(v);
+  const rules = a.settings && typeof a.settings === "object" ? Object.entries(a.settings).map(([k, v]) => `<div class="row small"><span class="mut">${esc(k.replace(/_pct$/, "").replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()))}</span><span style="text-align:right">${esc(nice(v))}</span></div>`).join("") : "";
+  h += `<h2>Account</h2><div class="box">${rules}<div class="row small"><span class="mut">Started with</span><span>${usd(a.start_cash)}</span></div>
+    <div class="row" style="margin-top:14px"><span class="small mut">Start over with a fresh $100. History is kept.</span><button class="btn sm danger" id="resetBtn" ${pend ? "disabled" : ""}>${S.confirmReset ? "Tap again to reset" : "Reset"}</button></div></div>`;
+  return h;
+}
+async function paperAction(action) {
+  try {
+    const r = await fetch("/api/paper", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action, start_cash: 100 }) });
+    if (r.status === 401) { location.replace("/"); return; }
+    if (!r.ok) throw new Error("HTTP " + r.status);
+  } catch (e) { S.err = "couldn't send: " + (e.message || e); }
+  load();
 }
 
 // ---------- sheets ----------
+// Team colours that would vanish on the current background fall back to mint.
+function chartColor(c) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(c || ""); if (!m) return "#3ee0a1";
+  const n = parseInt(m[1], 16), lum = (0.2126 * (n >> 16) + 0.7152 * ((n >> 8) & 255) + 0.0722 * (n & 255)) / 255;
+  const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+  return (dark ? lum < .35 : lum > .8) ? (dark ? "#3ee0a1" : "#0a9f6a") : "#" + m[1];
+}
 async function drawChart(svg, ticker, color) {
   try {
-    const pts = await (await fetch(`/api/history?ticker=${encodeURIComponent(ticker)}&hours=24`)).json();
+    if (!ticker) return;
+    const c = S.hist[ticker];
+    const pts = c && Date.now() - c.at < 60000 ? c.pts : await (await fetch(`/api/history?ticker=${encodeURIComponent(ticker)}&hours=24`, { cache: "no-store" })).json();
+    S.hist[ticker] = { at: c && c.pts === pts ? c.at : Date.now(), pts };
+    if (!svg.isConnected) return;
     if (pts.length < 2) { svg.parentElement.outerHTML = `<div class="small mut" style="margin-top:8px">Price chart appears once there's a few hours of prices.</div>`; return; }
     const W = svg.clientWidth || 320, H = svg.clientHeight || 130;
     const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
@@ -237,11 +349,10 @@ function playsTab(g, det) {
 function boxTab(team, det) {
   const ps = det.box[team.code] || [], t = det.totals[team.code];
   if (!ps.length) return `<div class="empty">Box score appears once the game starts.</div>`;
-  const pct = (a, b) => b ? (100 * a / b).toFixed(1) + "%" : "–";
+  const pct = (a, b) => b ? Math.round(100 * a / b) + "%" : "–";
   const cell = (v, k, cls = "") => `<div><div class="v ${cls}${String(v).includes("/") ? " frac" : ""}">${esc(v)}</div><div class="k">${k}</div></div>`;
   let h = `<div class="teamrow">${logo(team, 52)}<div style="flex:1"><div class="bxname">${esc(team.name)}</div><div class="statgrid">
-    ${cell(`${t.fgm}/${t.fga}`, "FG")}${cell(`${t.threes}/${t.threes_att}`, "3PT")}${cell(t.ftm, "FTM")}${cell(t.turnovers, "TO")}${cell(t.rebounds, "REB")}${cell(t.assists, "AST")}
-    <div class="k">${pct(t.fgm, t.fga)}</div><div class="k">${pct(t.threes, t.threes_att)}</div></div></div></div>`;
+    ${cell(t.points, "PTS")}${cell(t.rebounds, "REB")}${cell(t.assists, "AST")}${cell(t.turnovers, "TO")}${cell(`${t.fgm}/${t.fga}`, "FG " + pct(t.fgm, t.fga))}${cell(`${t.threes}/${t.threes_att}`, "3PT " + pct(t.threes, t.threes_att))}</div></div></div>`;
   for (const p of ps) {
     const dnp = !p.minutes;
     h += `<div class="teamrow${dnp ? " dnp" : ""}">${photo({ ...p, team }, 52)}<div style="flex:1">
@@ -294,11 +405,12 @@ async function loadDetail(key) {
     if (r.ok && S.openGame === key) { S.detail = await r.json(); renderSheet(); }
   } catch { /* keep what we have */ }
 }
+function srcName(s) { return { kalshi: "Kalshi", espn: "ESPN", nba_injury_report: "NBA injury report" }[s] || String(s || "").replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()); }
 function systemSheet() {
   const hl = S.d.health, lg = hl.logger, st = hl.storage, g = st.growth;
-  const feeds = (hl.live_feed || []).map((f) => `<div class="row"><span class="mut">${esc(f.source)}</span><span style="color:${f.last_error && (!f.last_ok_ms || f.last_error_ms > f.last_ok_ms) ? "var(--bad)" : "var(--good)"}">${f.last_ok_ms ? "OK · " + ago(f.last_ok_ms) : "waiting"}</span></div>`).join("");
-  const news = (hl.news_sources || []).map((s) => `<div class="row"><span class="mut">${esc(s.source)}</span><span style="color:${s.last_error && (!s.last_ok_ms || (s.last_error_ms || 0) > s.last_ok_ms) ? "var(--bad)" : "var(--good)"}">${s.last_ok_ms ? ago(s.last_ok_ms) : "waiting"}</span></div>`).join("");
-  const pp = hl.prop_prices || {};
+  const feeds = (hl.live_feed || []).map((f) => `<div class="row"><span class="mut">${esc(srcName(f.source))}</span><span style="color:${f.last_error && (!f.last_ok_ms || f.last_error_ms > f.last_ok_ms) ? "var(--bad)" : "var(--good)"}">${f.last_ok_ms ? "OK · " + ago(f.last_ok_ms) : "waiting"}</span></div>`).join("");
+  const news = (hl.news_sources || []).map((s) => `<div class="row"><span class="mut">${esc(srcName(s.source))}</span><span style="color:${s.last_error && (!s.last_ok_ms || (s.last_error_ms || 0) > s.last_ok_ms) ? "var(--bad)" : "var(--good)"}">${s.last_ok_ms ? ago(s.last_ok_ms) : "waiting"}</span></div>`).join("");
+  const pp = hl.prop_prices || {}, pa = S.d.paper && S.d.paper.exists ? S.d.paper.account : null;
   return `<h1 style="margin:6px 0 14px">System</h1>
     ${hl.alerts.map((a) => `<div class="alert ${a.level}">${esc(a.text)}</div>`).join("")}
     <div class="box"><div class="row"><b>Price logger</b><span style="color:${lg.heartbeat_age_s != null && lg.heartbeat_age_s < 90 ? "var(--good)" : "var(--bad)"}">${lg.heartbeat_age_s != null && lg.heartbeat_age_s < 90 ? "Running" : "Not responding"}</span></div>
@@ -311,19 +423,28 @@ function systemSheet() {
       ${g ? `<div class="row"><span class="mut">Growing</span><span>${(g.bytes_per_hour / 1048576).toFixed(0)} MB an hour</span></div>` : ""}</div>
     ${news ? `<div class="box"><b>News sources</b>${news}</div>` : ""}
     ${hl.kalshi_key_expires_ms ? `<div class="box"><div class="row"><b>Kalshi location check</b><span>Renew by ${new Date(hl.kalshi_key_expires_ms).toLocaleDateString([], { month: "short", day: "numeric" })}</span></div></div>` : ""}
-    <div class="box"><div class="row"><b>Betting bot</b><span class="mut">Not built yet</span></div>
-      <p class="mut small" style="margin:8px 0 12px">Your bets, open orders and a pause button will live here. The current Kalshi key is read-only, so nothing can place a bet yet.</p>
-      <button class="btn" disabled>Pause all betting</button></div>
+    <div class="box"><div class="row"><b>Paper betting bot</b>${(() => { const stale = pa && pa.status !== "paused" && pa.updated_ms && Date.now() - pa.updated_ms > 10 * 60e3;
+        return `<span style="color:${!pa ? "var(--mut)" : stale ? "var(--bad)" : pa.status === "paused" ? "var(--warn)" : "var(--good)"}">${!pa ? "Not started" : stale ? "Not responding" : pa.status === "paused" ? "Paused" : "Running"}</span>`; })()}</div>
+      ${pa ? `<div class="row"><span class="mut">Last update</span><span>${ago(pa.updated_ms)}</span></div>` : ""}
+      <p class="mut small" style="margin:8px 0 0">Bets fake money only. The Kalshi key is read-only, so nothing real can be bet.</p></div>
     <div class="box"><div class="row"><b>This phone</b><button class="btn" id="lockNow" style="width:auto;padding:8px 16px">Lock app</button></div>
       <p class="mut small" style="margin:8px 0 0">Signs this phone out. You'll need your PIN to get back in.</p></div>`;
 }
 function openSheet(kind, key) {
-  if (kind === "game" && key !== S.openGame) { S.detail = null; S.gtab = S.gtab === "props" || S.gtab === "odds" ? S.gtab : "plays"; loadDetail(key); }
+  if (kind === "game" && key !== S.openGame) { S.detail = null; S.gtab = S.gtab === "props" || S.gtab === "odds" ? S.gtab : "plays"; S.stripScrolled = false; loadDetail(key); }
+  // One history entry per open sheet, so the phone's back gesture closes it.
+  if (!S.sheet) { try { history.pushState({ sheet: 1 }, ""); } catch {} }
   S.sheet = kind; S.openGame = key || null;
   const el = document.getElementById("sheet");
-  el.hidden = false; el.scrollTop = 0;
+  el.hidden = false; el.scrollTop = 0; document.body.classList.add("noscroll");
   renderSheet();
 }
+function closeSheet(viaHistory) {
+  S.sheet = null; S.openGame = null; S.stripScrolled = false;
+  document.getElementById("sheet").hidden = true; document.body.classList.remove("noscroll");
+  if (!viaHistory && history.state && history.state.sheet) { try { history.back(); } catch {} }
+}
+window.addEventListener("popstate", () => { if (S.sheet) closeSheet(true); });
 function renderSheet() {
   const el = document.getElementById("sheet");
   if (!S.sheet || !S.d) { el.hidden = true; return; }
@@ -331,22 +452,22 @@ function renderSheet() {
   el.innerHTML = `<div class="bar"><button class="back" id="close">‹ Back</button></div><div class="wrap">${S.sheet === "game" ? gameSheet(S.openGame) : systemSheet()}</div>`;
   fitBars(); el.scrollTop = y;
   const on = el.querySelector(".strip .on"); if (on && !S.stripScrolled) { on.scrollIntoView({ inline: "center", block: "nearest" }); S.stripScrolled = true; }
-  document.getElementById("close").onclick = () => { S.sheet = null; S.openGame = null; S.stripScrolled = false; el.hidden = true; };
+  document.getElementById("close").onclick = () => closeSheet(false);
   const lk = document.getElementById("lockNow");
   if (lk) lk.onclick = () => fetch("/api/logout", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }).finally(() => location.replace("/"));
   const ap = document.getElementById("allPlays"); if (ap) ap.onclick = () => { S.allPlays = !S.allPlays; renderSheet(); };
   const svg = document.getElementById("chart");
-  if (svg) { const g = S.d.games.find((x) => x.key === S.openGame); drawChart(svg, g.home.ticker, g.home.team.color === "#000000" ? "#3ee0a1" : g.home.team.color); }
+  if (svg) { const g = S.d.games.find((x) => x.key === S.openGame); if (g) drawChart(svg, g.home.ticker, chartColor(g.home.team.color)); }
 }
 
 // ---------- render ----------
-const VIEWS = { today: viewToday, games: viewGames, players: viewPlayers, news: viewNews };
-const TITLES = { today: "Tonight", games: "Games", players: "Players", news: "News" };
+const VIEWS = { today: viewToday, games: viewGames, players: viewPlayers, bets: viewBets, news: viewNews };
+const TITLES = { today: "Tonight", games: "Games", players: "Players", bets: "Bets", news: "News" };
 function render() {
   document.querySelectorAll("nav button").forEach((b) => b.classList.toggle("on", b.dataset.t === S.tab));
   document.getElementById("ttl").textContent = TITLES[S.tab];
   const view = document.getElementById("view"), d = S.d;
-  if (!d) { view.innerHTML = S.err ? `<div class="alert bad">Can't reach your server (${esc(S.err)}). Is Tailscale on?</div>` : `<div class="empty">Loading…</div>`; return; }
+  if (!d) { view.innerHTML = S.err ? `<div class="alert bad">Can't reach your server (${esc(S.err)}). Check your connection.</div>` : `<div class="empty">Loading…</div>`; return; }
   const lv = d.health.alerts.map((a) => a.level), live = d.games.filter((g) => g.state === "live").length;
   const lvl = S.err || lv.includes("bad") ? "bad" : lv.includes("warn") ? "warn" : "good";
   document.getElementById("dot").className = "dot " + lvl;
@@ -354,6 +475,15 @@ function render() {
   document.getElementById("sub").textContent = new Date().toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" }) + (live ? ` · ${live} live` : ` · updated ${ago(S.at)}`);
   const focused = document.activeElement && document.activeElement.id === "q";
   view.innerHTML = (S.err ? `<div class="alert warn">Couldn't refresh (${esc(S.err)}). Showing data from ${ago(S.at)}.</div>` : "") + VIEWS[S.tab](d);
+  const pb = document.getElementById("pauseBtn");
+  if (pb) pb.onclick = () => { pb.disabled = true; paperAction(d.paper.account.status === "paused" ? "resume" : "pause"); };
+  const rb = document.getElementById("resetBtn");
+  if (rb) rb.onclick = () => {
+    if (!S.confirmReset) { S.confirmReset = true; render(); setTimeout(() => { S.confirmReset = false; if (S.tab === "bets") render(); }, 4000); return; }
+    S.confirmReset = false; rb.disabled = true; paperAction("reset");
+  };
+  const ms = document.getElementById("moreSettled"); if (ms) ms.onclick = () => { S.allSettled = !S.allSettled; render(); };
+  const ml = document.getElementById("moreLog"); if (ml) ml.onclick = () => { S.allLog = !S.allLog; render(); };
   const q = document.getElementById("q");
   if (q) { q.oninput = (e) => { S.q = e.target.value; render(); }; if (focused) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); } }
   const newest = Math.max(0, ...d.news.map((n) => n.detected_ms || n.ts_ms || 0));
@@ -378,9 +508,14 @@ async function load() {
   timer = setTimeout(() => { if (!document.hidden) load(); }, live ? 10000 : 30000);
 }
 
-document.querySelectorAll("nav button").forEach((b) => b.onclick = () => { S.tab = b.dataset.t; put("tab", S.tab); S.sheet = null; document.getElementById("sheet").hidden = true; window.scrollTo(0, 0); render(); });
+function goTab(t) {
+  if (S.sheet) closeSheet(false);
+  S.tab = t; put("tab", S.tab); window.scrollTo(0, 0); render();
+}
+document.querySelectorAll("nav button").forEach((b) => b.onclick = () => goTab(b.dataset.t));
 document.getElementById("sysBtn").onclick = () => S.d && openSheet("system");
 document.addEventListener("click", (e) => {
+  const tb = e.target.closest("[data-tab]"); if (tb) { goTab(tb.dataset.tab); return; }
   const st = e.target.closest("[data-stat]"); if (st) { S.stat = st.dataset.stat; render(); return; }
   const dy = e.target.closest("[data-day]"); if (dy) { if (dy.dataset.day) { S.day = dy.dataset.day; render(); } return; }
   const gt = e.target.closest("[data-gtab]"); if (gt) { S.gtab = gt.dataset.gtab; renderSheet(); return; }

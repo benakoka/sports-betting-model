@@ -26,8 +26,10 @@ rebounds, assists, threes, points+rebounds+assists, steals, blocks,
 double-double, triple-double) whose game is within the next 48 hours (or
 finished less than 6 hours ago). Props add roughly 500-900 markets per game
 night on top of ~190 game markets, so expect several times the disk use;
-`SBM_MARKET_KINDS` limits what is logged, e.g. `SBM_MARKET_KINDS=game,spread,total`
-to go back to game markets only, or `game,prop_*`.
+By default only game lines and the main prop stats are logged
+(`game,spread,total,prop_points,prop_rebounds,prop_assists,prop_threes,prop_pra`)
+to keep disk growth in check. `SBM_MARKET_KINDS` overrides it, e.g.
+`SBM_MARKET_KINDS=game,spread,total` for game markets only, or `game,prop_*` for every prop.
 
 | Table | Contents |
 |---|---|

@@ -8,6 +8,8 @@
   GET /api/news         latest news events
   GET /api/history?ticker=...&hours=24   price history for one market
   GET /api/bot          trading state (placeholder until the bot exists)
+  GET /api/app          everything the phone app shows (games, props, news, paper account)
+  GET /api/paper        paper-trading account;  POST /api/paper {"action": pause|resume|reset}
   GET /img/team/<KALSHI_CODE>.png     team logo (cached from ESPN, monogram fallback)
   GET /img/player/<ESPN_ID>.png?i=AB  player headshot (cached, initials fallback)
   GET  /api/auth        PIN lock state;  POST /api/setup, /api/login, /api/logout
@@ -35,7 +37,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from . import auth as pin_auth
-from . import data, live_view
+from . import data, live_view, paper
 from .teams import ImageCache
 
 log = logging.getLogger(__name__)
@@ -95,14 +97,20 @@ class App:
             if path == "/api/game":
                 return live_view.game_detail(con, (query.get("key") or [""])[0])
             if path == "/api/app":
+                games = live_view.board(con, self.sport)
+                health = self._health(con)
+                pv = paper.view(con, self.db_path.parent, games)
+                health["alerts"] += paper.alerts(pv, data.now_ms())
                 return {
                     "now_ms": data.now_ms(),
-                    "health": self._health(con),
-                    "games": live_view.board(con, self.sport),
+                    "health": health,
+                    "games": games,
                     "props": live_view.props(con, self.prices, self.sport),
                     "news": data.news(con, self.sport, limit=40),
-                    "bot": data.bot(con),
+                    "paper": pv,
                 }
+            if path == "/api/paper":
+                return paper.view(con, self.db_path.parent, live_view.board(con, self.sport))
             if path == "/api/summary":
                 return {
                     "health": self._health(con),
@@ -203,6 +211,19 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                 else:
                     log.warning("Dashboard: wrong PIN (%s)", st)
                     self._json(401, {"ok": False, **st})
+            elif path == "/api/paper":
+                if not app.auth.check(self._token()):
+                    self._json(401, {"error": "locked"})
+                    return
+                try:
+                    acct = (app.route("/api/paper", {}).get("account") or {}).get("id")
+                    body_out = paper.write_control(app.db_path.parent, str(body.get("action")), acct,
+                                                   float(body.get("start_cash") or 100))
+                except (ValueError, TypeError, sqlite3.Error) as e:
+                    self._json(400, {"error": str(e)})
+                    return
+                log.warning("Paper control: %s", body_out)
+                self._json(200, {"ok": True, "control": body_out})
             elif path == "/api/logout":
                 app.auth.logout(self._token())
                 self._json(200, {"ok": True}, cookie=pin_auth.cookie_header("", 0))
@@ -271,4 +292,26 @@ def serve(db_path: Path, host: str = "127.0.0.1", port: int = 8080, sport: str =
     finally:
         app.growth.stop()
         app.prices.stop()
+        httpd.server_close()
+
+
+def serve_demo(host: str = "127.0.0.1", port: int = 8080) -> None:
+    """Serve a fake database (see demo.py) to preview every screen. PIN 123456."""
+    import tempfile
+
+    from . import demo
+
+    tmp = Path(tempfile.mkdtemp(prefix="sbm-demo-"))
+    built = demo.build(tmp / "market_data.sqlite3")
+    app = App(tmp / "market_data.sqlite3", sample_growth=False)
+    app.prices.markets.update(built["prices"])
+    app.prices.last_ok_ms = data.now_ms()
+    app.auth.setup("123456")
+    httpd = ThreadingHTTPServer((host, port), make_handler(app))
+    log.warning("Demo dashboard on http://%s:%d  (PIN 123456, data in %s)", host, port, tmp)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
         httpd.server_close()

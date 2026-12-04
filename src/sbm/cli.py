@@ -247,6 +247,7 @@ def main(argv: list[str] | None = None) -> int:
     dash = sub.add_parser("dashboard", help="serve the phone dashboard")
     dash.add_argument("--host", default=None, help="default SBM_DASH_HOST or 127.0.0.1")
     dash.add_argument("--port", type=int, default=None, help="default SBM_DASH_PORT or 8080")
+    dash.add_argument("--demo", action="store_true", help="serve a fake database (PIN 123456) to preview the app")
     news = sub.add_parser("news", help="news watcher")
     nsub = news.add_subparsers(dest="news_cmd", required=True)
     nrun = nsub.add_parser("run", help="start the news watcher")
@@ -298,8 +299,11 @@ def main(argv: list[str] | None = None) -> int:
         return paper_run(args, settings)
     elif args.cmd == "dashboard":
         from .dashboard import data as dash_data
-        from .dashboard.server import serve
+        from .dashboard.server import serve, serve_demo
 
+        if args.demo:
+            serve_demo(host=args.host or "127.0.0.1", port=args.port or 8080)
+            return
         serve(
             settings.db_path,
             host=args.host or os.environ.get("SBM_DASH_HOST", "127.0.0.1"),
