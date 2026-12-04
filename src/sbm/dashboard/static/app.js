@@ -272,7 +272,7 @@ function gameSheet(key) {
   const live = g.state !== "pre";
   const lostA = g.state === "final" && sc.away < sc.home, lostH = g.state === "final" && sc.home < sc.away;
   const mid = g.state === "live" ? `<span class="live">LIVE</span><b>${qtr(g)} · ${esc(g.clock || "")}</b>` : g.state === "final" ? `<b>Final</b>${esc(new Date(g.tip_ms).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" }))}` : `<b>${esc(time(g.tip_ms))}</b>${esc(day(g.tip_ms))}`;
-  const pts = (s, k, lost) => `<div><div class="pts num${lost ? " lost" : ""}">${live ? esc(sc[k] ?? 0) : pc(s.chance)}</div><span class="tn">${esc(s.team.name)}</span></div>`;
+  const pts = (s, k, lost) => `<div><div class="pts num${lost ? " lost" : ""}${live ? "" : " pct"}">${live ? esc(sc[k] ?? 0) : pc(s.chance)}</div><span class="tn">${esc(s.team.name)}</span></div>`;
   const tabs = [["plays", "Plays"], ["props", "Props"], ["odds", "Odds"], [a.team.code, a.team.code], [h.team.code, h.team.code]];
   let body;
   if (S.gtab === "props") {
@@ -327,7 +327,7 @@ function renderSheet() {
   if (!S.sheet || !S.d) { el.hidden = true; return; }
   const y = el.scrollTop;
   el.innerHTML = `<div class="bar"><button class="back" id="close">‹ Back</button></div><div class="wrap">${S.sheet === "game" ? gameSheet(S.openGame) : systemSheet()}</div>`;
-  el.scrollTop = y;
+  fitBars(); el.scrollTop = y;
   const on = el.querySelector(".strip .on"); if (on && !S.stripScrolled) { on.scrollIntoView({ inline: "center", block: "nearest" }); S.stripScrolled = true; }
   document.getElementById("close").onclick = () => { S.sheet = null; S.openGame = null; S.stripScrolled = false; el.hidden = true; };
   const ap = document.getElementById("allPlays"); if (ap) ap.onclick = () => { S.allPlays = !S.allPlays; renderSheet(); };
@@ -384,5 +384,13 @@ document.addEventListener("click", (e) => {
 document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
 const saved = get("tab"); if (saved && VIEWS[saved]) S.tab = saved;
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
-render(); load();
+// Keep content clear of the fixed top bars, whatever their height on this phone.
+function fitBars() {
+  const r = document.documentElement.style, h = document.querySelector("header"), b = document.querySelector("#sheet .bar");
+  if (h) r.setProperty("--hh", h.offsetHeight + "px");
+  if (b && b.offsetHeight) r.setProperty("--bh", b.offsetHeight + "px");
+}
+window.addEventListener("resize", fitBars); window.addEventListener("orientationchange", fitBars);
+if ("ResizeObserver" in window) new ResizeObserver(fitBars).observe(document.querySelector("header"));
+render(); load(); fitBars();
 }
