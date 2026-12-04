@@ -165,7 +165,7 @@ def view(con: sqlite3.Connection, data_dir: Path, games: list[dict] | None = Non
         "exists": True,
         "account": {
             "id": aid, "name": acct.get("name"), "status": status, "pending": pending,
-            "halt_reason": acct.get("halt_reason"), "start_cash": start, "cash": round(cash, 2),
+            "halt_reason": acct.get("halt_reason"), "activity": acct.get("activity"), "start_cash": start, "cash": round(cash, 2),
             "equity": eq, "pnl": round(eq - start, 2), "pnl_pct": round((eq - start) / start, 4) if start else None,
             "realized_pnl": round(realized, 2), "fees_paid": round(acct.get("fees_paid") or 0, 2),
             "open_value": round(open_value, 2), "reserved": reserved, "created_ms": acct.get("created_ms"),

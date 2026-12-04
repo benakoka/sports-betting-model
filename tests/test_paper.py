@@ -137,3 +137,30 @@ def test_daily_loss_limit_halts(tmp_path):
     acct = con.execute("SELECT * FROM paper_accounts").fetchone()
     assert "Daily loss limit" in acct["halt_reason"]
     assert con.execute("SELECT COUNT(*) FROM paper_orders").fetchone()[0] == 0
+
+
+def test_dashboard_reads_engine_tables(tmp_path):
+    """The phone app's Bets tab reads exactly what the engine writes."""
+    from sbm.dashboard import data as dash_data
+    from sbm.dashboard import paper as dash_paper
+
+    con = _db(tmp_path)
+    eng = PaperEngine(con, DbMarketData(con), EngineConfig(strategies=("game_model",)))
+    eng.step(T0)
+    con.commit()
+    ro = dash_data.connect_ro(tmp_path / "db.sqlite3")
+    try:
+        v = dash_paper.view(ro, tmp_path, [])
+    finally:
+        ro.close()
+    a = v["account"]
+    assert v["exists"] and a["status"] == "running" and a["activity"]
+    assert len(v["open"]) == 1 and v["open"][0]["title"] == "Mavericks to win"
+    p = v["open"][0]
+    assert p["cost"] == pytest.approx(p["avg_price"] * p["count"])
+    assert a["cash"] == pytest.approx(100 - p["cost"] - p["fees"], abs=0.01)
+    # pause through the control file the dashboard writes; the engine applies it
+    dash_paper.write_control(tmp_path, "pause", a["id"])
+    eng.cfg.control_path = tmp_path / "paper_control.json"
+    eng.step(T0 + 20_000)
+    assert con.execute("SELECT status FROM paper_accounts WHERE id=?", (a["id"],)).fetchone()[0] == "paused"

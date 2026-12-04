@@ -180,7 +180,7 @@ def build(path: Path, seed: int = 7) -> dict:
 def _paper(con: sqlite3.Connection, games: list, prices: dict, now: int, rnd: random.Random) -> None:
     con.executescript("""
       CREATE TABLE IF NOT EXISTS paper_accounts (id INTEGER PRIMARY KEY, name TEXT, start_cash REAL, cash REAL, status TEXT,
-        realized_pnl REAL, fees_paid REAL, halt_reason TEXT, settings_json TEXT, created_ms INTEGER, updated_ms INTEGER);
+        realized_pnl REAL, fees_paid REAL, halt_reason TEXT, settings_json TEXT, created_ms INTEGER, updated_ms INTEGER, activity TEXT);
       CREATE TABLE IF NOT EXISTS paper_positions (id INTEGER PRIMARY KEY, account_id INTEGER, ticker TEXT, event_ticker TEXT, game_key TEXT,
         market_kind TEXT, strategy TEXT, order_type TEXT, player_id TEXT, player_name TEXT, title TEXT, side TEXT, count INTEGER,
         avg_price REAL, model_p REAL, opened_ms INTEGER, status TEXT, mark_price REAL, closed_ms INTEGER, payout REAL, pnl REAL,
@@ -227,7 +227,8 @@ def _paper(con: sqlite3.Connection, games: list, prices: dict, now: int, rnd: ra
         pos.append((f"KXNBAGAME-{key}-{home}", key, "game", "game_model", None, None, f"{home} to win", "yes", 9, price, .51,
                     now - 40 * 60_000, "open", .45, None, None, None, None, .15))
     con.execute("INSERT INTO paper_accounts (id, name, start_cash, cash, status, realized_pnl, fees_paid, halt_reason, settings_json,"
-                " created_ms, updated_ms) VALUES (1, 'Paper $100', 100, ?, 'running', ?, ?, NULL, ?, ?, ?)",
+                " created_ms, updated_ms, activity) VALUES (1, 'Paper $100', 100, ?, 'running', ?, ?, NULL, ?, ?, ?,"
+                " 'Watching 452 markets in 4 games. 2 cleared the 3c edge bar after fees; holding 4 bets.')",
                 (round(cash, 2), round(realized, 2), round(fees, 2), json.dumps(settings), start, now))
     for i, p in enumerate(pos):
         con.execute("INSERT INTO paper_positions (account_id, ticker, game_key, market_kind, strategy, player_id, player_name, title, side,"

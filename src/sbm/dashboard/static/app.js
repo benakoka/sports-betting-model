@@ -242,6 +242,7 @@ function viewBets(d) {
     ${equityChart(pp.equity, a.start_cash)}
     <div class="ctl"><button class="btn ${paused ? "go" : ""}" id="pauseBtn" ${pend ? "disabled" : ""}>${paused ? "Resume betting" : "Pause betting"}</button></div></div>`;
   if (a.halt_reason) h += `<div class="alert warn">${esc(a.halt_reason)}</div>`;
+  if (a.activity) h += `<div class="box now"><div class="row"><b>Right now</b><span class="mut small">${ago(a.updated_ms)}</span></div><div class="act">${esc(a.activity)}</div></div>`;
   const wl = st.wins + st.losses;
   h += `<div class="stats">
     <div><b class="num">${usd(a.cash)}</b><span>Cash</span></div>

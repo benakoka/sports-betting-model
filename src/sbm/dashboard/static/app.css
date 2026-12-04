@@ -218,3 +218,4 @@ body.noscroll { overflow: hidden; }
 .log .lg i { width: 8px; height: 8px; border-radius: 50%; margin-top: 7px; flex: none; background: var(--good); }
 .log .lg.skip i { background: var(--mut); } .log .lg.warn i { background: var(--warn); }
 .papercard { margin-top: 6px; }
+.box.now .act { margin-top: 6px; font-size: 15px; line-height: 1.4; }
