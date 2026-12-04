@@ -1,0 +1,18 @@
+# systemd unit for an always-on Linux server.
+# Install: copy to /etc/systemd/system/, adjust User and paths, then
+#   sudo systemctl daemon-reload && sudo systemctl enable --now sbm-logger
+#   journalctl -u sbm-logger -f
+[Unit]
+Description=Sports market data logger
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=sbm
+WorkingDirectory=/opt/sports-betting-model
+ExecStart=/opt/sports-betting-model/.venv/bin/sbm run
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
