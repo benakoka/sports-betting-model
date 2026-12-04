@@ -13,10 +13,10 @@ def _game(tip=TIP):
             "home": {"team": team("DAL"), "ticker": "KXNBAGAME-26DEC04SASDAL-DAL", "model": None, "chance": .3, "ask": .31}}
 
 
-def _prop(model, bid, ask, line=20, player="Julian Champagnie"):
-    return {"ticker": f"KXNBAPRA-26DEC04SASDAL-X-{line}", "game_key": "26DEC04SASDAL", "stat": "pra",
-            "stat_label": "PRA", "line": line, "player": player, "player_id": "p1", "model": model,
-            "bid": bid, "ask": ask, "photo": None, "initials": "JC", "team": None, "projection": 21.1}
+def _prop(model, bid, ask, line=20, player="Julian Champagnie", pid="p1", team=None):
+    return {"ticker": f"KXNBAPRA-26DEC04SASDAL-{pid}-{line}", "game_key": "26DEC04SASDAL", "stat": "pra",
+            "stat_label": "PRA", "line": line, "player": player, "player_id": pid, "model": model,
+            "bid": bid, "ask": ask, "photo": None, "initials": "JC", "team": team, "projection": 21.1}
 
 
 def _con():
@@ -32,10 +32,29 @@ def test_big_gap_is_flagged_not_recommended():
 
 
 def test_real_edge_in_window_is_ready_and_ranked_first():
-    out = spots.spots(_con(), [_game()], [_prop(.52, .28, .29), _prop(.60, .47, .48, line=15)], None, NOW)
+    out = spots.spots(_con(), [_game()], [_prop(.52, .28, .29), _prop(.60, .47, .48, line=15, player="B", pid="p2")],
+                      None, NOW)
     assert [x["status"] for x in out] == ["ready", "gap"]
-    # Blended .475 + .5*(.60-.475) = .5375; best is resting at the 47c bid (no maker fee on props)
-    assert abs(out[0]["edge"] - 0.0675) < 1e-9
+    # Blended .475 + .3*(.60-.475) = .5125; best is resting at the 47c bid (no maker fee on props)
+    assert abs(out[0]["edge"] - 0.0425) < 1e-9
+
+
+def test_one_far_rung_skips_the_whole_ladder():
+    # 20+ is 24c off; 15+ looks like a 12c edge but rests on the same projection.
+    out = spots.spots(_con(), [_game()], [_prop(.52, .28, .29), _prop(.60, .47, .48, line=15)], None, NOW)
+    assert [x["status"] for x in out] == ["gap", "gap"]
+    assert any("every line uses the same projection" in x["reason"] for x in out)
+
+
+def test_team_alarm_when_many_props_are_far_off():
+    team = {"code": "PHI", "name": "76ers"}
+    far = [_prop(.40, .60, .62, line=10 + i, player=f"P{i}", pid=f"q{i}", team=team) for i in range(6)]  # 21c under
+    ok = [_prop(.61, .47, .48, line=30 + i, player=f"R{i}", pid=f"r{i}", team=team) for i in range(14)]
+    out = spots.spots(_con(), [_game()], far + ok, None, NOW, limit=50)
+    assert out and all(x["status"] == "gap" for x in out)
+    assert any("PHI props" in x["reason"] for x in out)
+    out = spots.spots(_con(), [_game()], far[:2] + ok, None, NOW, limit=50)  # 2 of 16: under the alarm, too few markets
+    assert any(x["status"] == "ready" for x in out)
 
 
 def test_before_window_says_when_and_small_edges_drop():
@@ -46,7 +65,7 @@ def test_before_window_says_when_and_small_edges_drop():
 
 def test_held_bets_are_marked():
     pv = {"exists": True, "account": {"settings": {"min_edge": 0.03}}, "orders": [],
-          "open": [{"ticker": "KXNBAPRA-26DEC04SASDAL-X-15", "game_key": "26DEC04SASDAL", "player_id": "p1",
+          "open": [{"ticker": "KXNBAPRA-26DEC04SASDAL-p1-15", "game_key": "26DEC04SASDAL", "player_id": "p1",
                     "market_kind": "prop_pra"}]}
     out = spots.spots(_con(), [_game()], [_prop(.60, .47, .48, line=15)], pv, NOW)
     assert out[0]["status"] == "bet"

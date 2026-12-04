@@ -38,3 +38,20 @@ def test_unsettled_markets_are_skipped(tmp_path):
     con = _db(tmp_path)
     now = datetime.fromtimestamp((T0 + 10 * 3600_000) / 1000, timezone.utc)
     assert SC.run(con, days=2, now=now) == []
+
+
+def test_gap_scorecard_records_claimed_vs_realized(tmp_path):
+    con = _db(tmp_path)  # model 45% DAL vs mid 31%: 14c gap, model likes DAL
+    con.execute("INSERT INTO lifecycle (venue, ticker, ts_ms, event_type, raw_json) VALUES "
+                "('kalshi',?,?,'determined',?)", (HOME, TIP + 3 * 3600_000, json.dumps({"result": "yes"})))
+    con.commit()
+    now = datetime.fromtimestamp((TIP + 6 * 3600_000) / 1000, timezone.utc)
+    SC.run(con, days=2, now=now)
+    r = con.execute("SELECT family, bucket, n, claimed, realized FROM model_gap_scorecard").fetchall()
+    assert len(r) == 1
+    fam, bucket, n, claimed, realized = r[0]
+    assert (fam, bucket, n) == ("game", "10-15", 1)
+    assert claimed == pytest.approx(0.14) and realized == pytest.approx(1 - 0.31)
+    SC.run(con, days=2, now=now)  # idempotent
+    assert con.execute("SELECT COUNT(*) FROM model_gap_scorecard").fetchone()[0] == 1
+    assert SC.gap_bucket(0.2) == "20+" and SC.gap_bucket(-0.031) == "3-6" and SC.gap_bucket(0.0) == "0-3"

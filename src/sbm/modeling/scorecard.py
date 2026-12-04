@@ -6,7 +6,11 @@ from the logged order book), and score both against the result:
 
   log loss   lower is better; the one number that matters for betting
   brier      squared error, easier to read
-  blend      50/50 model and market in log-odds space, as the paper trader sizes
+  blend      50/50 model and market in log-odds space
+  gap table  per gap size (|model - Kalshi|): how much of the model's claimed
+             edge turned out real. realized / claimed is the share of a gap to
+             trust, i.e. what the paper trader's blend weight should be
+             (docs/nba_prop_gap_study.md). 0.3 for props, 0.1 for games today.
 
 One row per (day, market kind) goes into `model_scorecard`, so the app can
 show whether each model is beating the market over time. A single day is
@@ -36,7 +40,30 @@ CREATE TABLE IF NOT EXISTS model_scorecard (
     created_ms INTEGER NOT NULL,
     UNIQUE (sport, day, kind)
 );
+CREATE TABLE IF NOT EXISTS model_gap_scorecard (
+    id INTEGER PRIMARY KEY,
+    sport TEXT NOT NULL,
+    day TEXT NOT NULL,              -- ET game date
+    family TEXT NOT NULL,           -- game | prop
+    bucket TEXT NOT NULL,           -- |model - Kalshi| in cents: 0-3, 3-6, 6-10, 10-15, 15-20, 20+
+    n INTEGER NOT NULL,
+    claimed REAL NOT NULL,          -- sum of |model - Kalshi mid|
+    realized REAL NOT NULL,         -- sum of (outcome - Kalshi mid) on the model's side
+    created_ms INTEGER NOT NULL,
+    UNIQUE (sport, day, family, bucket)
+);
 """
+
+GAP_BUCKETS = ((0.0, "0-3"), (0.03, "3-6"), (0.06, "6-10"), (0.10, "10-15"), (0.15, "15-20"), (0.20, "20+"))
+
+
+def gap_bucket(gap: float) -> str:
+    g = abs(gap)
+    label = GAP_BUCKETS[0][1]
+    for lo, name in GAP_BUCKETS:
+        if g >= lo - 1e-12:
+            label = name
+    return label
 
 ET = ZoneInfo("America/New_York")
 LEAD_MS = 5 * 60_000
@@ -131,15 +158,59 @@ def summarize(rows: list[Scored]) -> list[dict]:
     return out
 
 
+def summarize_gaps(rows: list[Scored]) -> list[dict]:
+    """Per (day, game|prop, gap bucket): claimed vs realized edge on the side
+    the model likes."""
+    groups: dict[tuple[str, str, str], list[float]] = {}
+    for r in rows:
+        gap = r.p_model - r.p_market
+        if abs(gap) < 1e-9:
+            continue
+        fam = "game" if r.kind == "game" else "prop"
+        y_side = r.y if gap > 0 else 1 - r.y
+        m_side = r.p_market if gap > 0 else 1 - r.p_market
+        g = groups.setdefault((r.day, fam, gap_bucket(gap)), [0, 0.0, 0.0])
+        g[0] += 1
+        g[1] += abs(gap)
+        g[2] += y_side - m_side
+    return [{"day": d, "family": f, "bucket": b, "n": v[0], "claimed": v[1], "realized": v[2]}
+            for (d, f, b), v in sorted(groups.items())]
+
+
+def kept_share(con: sqlite3.Connection, family: str = "prop", days: int = 30) -> dict:
+    """Over the last `days`: share of the model's claimed gap that turned out
+    real, overall and per bucket. Noisy until a few thousand markets."""
+    if not _table_exists(con, "model_gap_scorecard"):
+        return {"n": 0, "kept": None, "buckets": []}
+    cut = (datetime.now(ET) - timedelta(days=days)).strftime("%Y-%m-%d")
+    rows = con.execute("SELECT bucket, SUM(n), SUM(claimed), SUM(realized) FROM model_gap_scorecard"
+                       " WHERE sport='nba' AND family=? AND day>=? GROUP BY bucket", (family, cut)).fetchall()
+    order = {name: i for i, (_, name) in enumerate(GAP_BUCKETS)}
+    buckets = sorted(({"bucket": b, "n": n, "claimed_c": 100 * c / n, "realized_c": 100 * r / n,
+                       "kept": (r / c) if c else None} for b, n, c, r in rows if n),
+                     key=lambda x: order.get(x["bucket"], 99))
+    n = sum(x["n"] for x in buckets)
+    c = sum(row[2] for row in rows)
+    r = sum(row[3] for row in rows)
+    return {"n": n, "kept": (r / c) if c else None, "buckets": buckets}
+
+
 def run(con: sqlite3.Connection, days: int = 3, now: datetime | None = None) -> list[dict]:
     """Score the last `days` ET game days and upsert them into model_scorecard."""
     con.executescript(SCHEMA)
     now = now or datetime.now(timezone.utc)
     end = now.astimezone(ET).replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
     start = end - timedelta(days=days)
-    rows = summarize(collect(con, int(start.timestamp() * 1000), int(end.timestamp() * 1000)))
+    scored = collect(con, int(start.timestamp() * 1000), int(end.timestamp() * 1000))
+    rows = summarize(scored)
     ts = int(time.time() * 1000)
     with con:
+        for g in summarize_gaps(scored):
+            con.execute(
+                """INSERT INTO model_gap_scorecard (sport, day, family, bucket, n, claimed, realized, created_ms)
+                   VALUES ('nba',?,?,?,?,?,?,?) ON CONFLICT (sport, day, family, bucket) DO UPDATE SET
+                   n=excluded.n, claimed=excluded.claimed, realized=excluded.realized, created_ms=excluded.created_ms""",
+                (g["day"], g["family"], g["bucket"], g["n"], g["claimed"], g["realized"], ts))
         for r in rows:
             con.execute(
                 """INSERT INTO model_scorecard (sport, day, kind, n, ll_model, ll_market, ll_blend,

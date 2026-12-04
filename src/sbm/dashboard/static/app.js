@@ -297,8 +297,8 @@ function viewBets(d) {
   // Plain-English names for the engine's settings; anything new falls back to its key.
   const RL = { kelly_fraction: "Bet size (share of Kelly)", max_bet_frac: "Most on one bet", max_game_frac: "Most on one game",
     max_open_frac: "Most in play at once", daily_loss_limit: "Stop for the day after losing", daily_loss_pct: "Stop for the day after losing",
-    min_edge: "Smallest edge it bets", max_edge: "Edges above this are ignored as bad data", min_price: "Cheapest price it buys",
-    max_price: "Priciest price it buys", shrink: "Weight on model vs Kalshi", strategies: "Bets on", bet_window: "When it bets",
+    min_edge: "Smallest edge it bets", max_edge: "A gap above this skips the player's whole line (likely bad data)", min_price: "Cheapest price it buys",
+    max_price: "Priciest price it buys", shrink: "Weight on prop model vs Kalshi", shrink_game: "Weight on game-winner model vs Kalshi", team_gap_alarm: "Skip a team's props when this share are far off", team_gap_level: "\"Far off\" means a gap of at least", team_gap_min_markets: "…once a team has this many props priced", strategies: "Bets on", bet_window: "When it bets",
     order_types: "How orders fill", fees: "Fees" };
   const rules = a.settings && typeof a.settings === "object" ? Object.entries(a.settings).map(([k, v]) => `<div class="row small"><span class="mut">${esc(RL[k] || k.replace(/_pct$/, "").replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()))}</span><span style="text-align:right">${esc(/price/.test(k) && typeof v === "number" ? cents(v) : nice(v))}</span></div>`).join("") : "";
   h += `<h2>Account</h2><div class="box">${rules}<div class="row small"><span class="mut">Started with</span><span>${usd(a.start_cash)}</span></div>
