@@ -31,6 +31,15 @@ class SizingRules:
     min_price: float = 0.05           # skip longshots / near-certainties
     max_price: float = 0.95
     shrink: float = 0.5               # weight on the model vs the market mid when sizing
+    # The game-winner model lost to Kalshi's price in the backtest (blend weight
+    # ~0.07 vs the closing line, taker about -5% after fees), so it gets far less
+    # trust: a 10% weight needs a 30c+ gap to clear a 3c edge, beyond max_edge,
+    # i.e. effectively no game-winner bets until it earns more (Ben, 2026-12-04).
+    shrink_game: float = 0.1
+
+    def shrink_for(self, strategy: str | None = None, ticker: str | None = None) -> float:
+        game = strategy == "game_model" or (ticker or "").startswith(("KXNBAGAME-", "KXNBASPREAD-"))
+        return self.shrink_game if game else self.shrink
 
     def as_dict(self) -> dict:
         return dict(self.__dict__)

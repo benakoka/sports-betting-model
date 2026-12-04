@@ -40,7 +40,7 @@ def _edge(p_model: float, bid: float | None, ask: float | None, ticker: str, rul
     if bid is None and ask is None:
         return None
     mid = (bid + ask) / 2 if bid is not None and ask is not None else (bid if bid is not None else ask)
-    p_eff = shrunk_p(p_model, mid, rules.shrink)
+    p_eff = shrunk_p(p_model, mid, rules.shrink_for(ticker=ticker))
     maker_series = F.has_maker_fee(ticker)
     best = None
     if ask is not None and rules.min_price <= ask <= rules.max_price:

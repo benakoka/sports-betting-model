@@ -250,7 +250,7 @@ class PaperEngine:
                 continue
             best = book.best_bid(o["side"])
             p_mkt = _side_mid(book, o["side"])
-            p_eff = shrunk_p(o["model_p"], p_mkt, self.cfg.rules.shrink)
+            p_eff = shrunk_p(o["model_p"], p_mkt, self.cfg.rules.shrink_for(o["strategy"], o["ticker"]))
             mfee = F.order_fee([(o["price"], 1)], maker=True, maker_fee_series=F.has_maker_fee(o["ticker"]))
             if p_eff - o["price"] - mfee < self.cfg.rules.min_edge / 2:
                 self._close_order(o, ts, "cancelled", "the market moved and the edge is gone")
@@ -444,7 +444,7 @@ class PaperEngine:
                            f"{mid_side * 100:.0f}c is too big a gap to trust (likely news the model "
                            "hasn't seen).")
             return None
-        p_eff = shrunk_p(c.p_model, mid_side, rules.shrink)
+        p_eff = shrunk_p(c.p_model, mid_side, rules.shrink_for(c.strategy, c.ticker))
         best = None
         if ask is not None and rules.min_price <= ask <= rules.max_price:
             fee1 = F.order_fee([(ask, 10)], maker=False, maker_fee_series=maker_series) / 10

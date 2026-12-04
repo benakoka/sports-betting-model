@@ -12,6 +12,11 @@ from sbm.paper.engine import EngineConfig, PaperEngine
 from sbm.paper.market import DbMarketData
 
 from test_paper import AWAY, EV, HOME, T0, TIP, _db, _snap
+from sbm.paper.sizing import SizingRules
+
+# These tests exercise order/fill/settle mechanics on a game market, so the
+# game model gets the same trust as props here (live default is 0.1).
+MECH_RULES = SizingRules(shrink_game=0.5)
 
 KEY = EV.split("-", 1)[1]  # 26DEC04SASDAL
 
@@ -32,7 +37,7 @@ def _app(tmp_path, monkeypatch, now):
 def test_game_pregame_live_final(tmp_path, monkeypatch):
     con = _db(tmp_path)
     con.executescript(live_store.SCHEMA)
-    eng = PaperEngine(con, DbMarketData(con), EngineConfig(strategies=("game_model",)))
+    eng = PaperEngine(con, DbMarketData(con), EngineConfig(strategies=("game_model",), rules=MECH_RULES))
 
     # Pregame: the model likes DAL at 45% vs a 32c ask, so it buys DAL YES.
     _live(con, "scheduled", T0)
@@ -92,7 +97,7 @@ def test_game_pregame_live_final(tmp_path, monkeypatch):
 def test_losing_bet_counts_as_lost(tmp_path, monkeypatch):
     con = _db(tmp_path)
     con.executescript(live_store.SCHEMA)
-    eng = PaperEngine(con, DbMarketData(con), EngineConfig(strategies=("game_model",)))
+    eng = PaperEngine(con, DbMarketData(con), EngineConfig(strategies=("game_model",), rules=MECH_RULES))
     eng.step(T0)
     t_end = TIP + 3 * 3600_000
     _live(con, "closed", t_end, away=115, home=100, period=4, clock="0:00", final_ms=t_end)
