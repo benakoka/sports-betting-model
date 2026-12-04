@@ -35,9 +35,19 @@ anyone can trade at.
   within 5 minutes): -11% to -17%, CIs exclude zero. Strong adverse selection:
   the fills come from people who know more than the model.
 
+## 2025-26 check (last 134 games: Apr 2026 + playoffs)
+Only the newest ~15k of 77k historical markets downloaded (Kalshi's history
+endpoint kept dropping the connection), so this covers the end of last season.
+Spreads were much wider then (median 10-20c).
+- Tight markets (spread <= 3c): model 0.4298 vs Kalshi 0.4338, a small model edge in accuracy.
+- Taker on model edge, 60 s lag: -1.3% (3% edge) and +0.6% (8% edge), CIs span zero.
+  At 180 s lag: -4% to -5%, CIs below zero.
+- NO at the bid when YES is 10-50c: -7.2% [-9.3%, -5.0%].
+So even last season, when Kalshi was softer, the model's accuracy edge did
+not survive the spread and fee. This season the accuracy edge is gone too.
+
 ## Not tested
 - Latency below 1 minute (we only have 1-minute candles historically). The
   live logger records ticks, so a seconds-level test is possible from now on.
-- 2025-26 season (when spreads were wide pre-game): in-game candle download in progress.
 
 Code: `src/sbm/modeling/nba/ingame.py`, `src/sbm/modeling/nba/ingame_backtest.py`.
