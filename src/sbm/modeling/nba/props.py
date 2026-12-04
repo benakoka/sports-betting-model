@@ -53,7 +53,7 @@ BOX_COLS = ["game_id", "season", "season_type", "game_date_time", "athlete_id",
             "team_id", "opponent_team_id", "home_away", "minutes", "points", "rebounds",
             "assists", "three_point_field_goals_made", "steals", "blocks",
             "field_goals_attempted", "free_throws_attempted", "turnovers", "starter",
-            "did_not_play", "active", "team_score", "opponent_team_score"]
+            "did_not_play", "reason", "active", "team_score", "opponent_team_score"]
 
 
 def load_box(seasons: list[int]) -> pd.DataFrame:

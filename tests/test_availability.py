@@ -106,8 +106,9 @@ def test_upcoming_rows_use_report():
     box = _box()
     a = AV.TeamAvailability(report_in=True, sits={2})
     up = PP.upcoming_player_rows(box, GAMES, {(401, 29): a}).set_index("athlete_id")
-    # MEM has a report: Ja (sat last game, not listed) plays, Jackson (doubtful) sits
-    assert up.loc[1, "played"] and not up.loc[2, "played"] and up.loc[3, "played"]
+    # MEM has a report: Ja sat last game and nothing says he's back -> still out
+    # (a healthy scratch is never on the report); Jackson (doubtful) sits
+    assert not up.loc[1, "played"] and not up.loc[2, "played"] and up.loc[3, "played"]
     assert not up.loc[2, "starter"]
     # POR has no report: same as last game
     assert up.loc[11, "played"] and up.loc[11, "starter"] and up.loc[11, "avail_source"] == "last_game"
@@ -181,3 +182,15 @@ def test_add_missing_absences():
     s = out[out.synth]
     assert list(zip(s.game_id, s.athlete_id)) == [(2, 11)]
     assert not s.played.iloc[0] and s.minutes.iloc[0] == 0 and s.athlete_display_name.iloc[0] == "P11"
+def test_sat_last_game_needs_positive_evidence_to_return():
+    box = _box()
+    box["reason"] = None
+    box.loc[box.athlete_id == 1, "reason"] = "COACH'S DECISION"
+    rep = lambda **k: {(401, 29): AV.TeamAvailability(report_in=True, **k)}  # noqa: E731
+    played = lambda av: PP.upcoming_player_rows(box, GAMES, av).set_index("athlete_id").loc[1, "played"]  # noqa: E731
+    assert not played(rep())                                  # not on report: healthy scratch stays out
+    assert not played(rep(listed={1}))                        # active bench after a coach's decision: still out
+    assert played(rep(starters={1}, listed={1}))              # starting tonight
+    assert played(rep(statuses={1: "probable"}))              # cleared on the report
+    box.loc[box.athlete_id == 1, "reason"] = "LEFT ANKLE SPRAIN"
+    assert played(rep(listed={1}))                            # back from injury, active tonight

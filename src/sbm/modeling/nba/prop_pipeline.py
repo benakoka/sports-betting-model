@@ -227,6 +227,31 @@ def current_rosters(box: pd.DataFrame) -> pd.DataFrame:
     return r
 
 
+RETURN_STATUSES = {"probable", "available", "questionable", "removed"}
+
+
+def _expected_to_play(r, aid: int, a) -> bool:
+    """Will this player play tonight? r = his row from the team's last game.
+
+    Played last game: yes, unless tonight's report or lineup rules him out.
+    Sat last game: the report and lineups only list injured / inactive players,
+    so "not listed" does not mean "back": a healthy scratch (coach's decision)
+    is never on the report and is listed as active bench. He counts as back
+    only with positive evidence: starting tonight, cleared on the report
+    (probable / available / questionable / dropped off it), or listed active
+    tonight after an absence that wasn't a coach's decision."""
+    if a is None:
+        return bool(r.played)
+    if aid in a.sits:
+        return False
+    if bool(r.played):
+        return True
+    if aid in a.starters or a.statuses.get(aid) in RETURN_STATUSES:
+        return True
+    coach = "coach" in str(getattr(r, "reason", "") or "").lower()
+    return aid in a.listed and not coach
+
+
 def upcoming_player_rows(box: pd.DataFrame, games: pd.DataFrame, avail: dict | None = None) -> pd.DataFrame:
     """Placeholder box rows for games not played yet: each team's roster
     from its most recent game, stats unknown (NaN). Appending these to the
@@ -258,13 +283,7 @@ def upcoming_player_rows(box: pd.DataFrame, games: pd.DataFrame, avail: dict | N
                 continue
             for r in tr.itertuples():
                 aid = int(r.athlete_id)
-                if bool(getattr(r, "synth", False)):
-                    # had no box row last game (sat, unexplained): back only if tonight's lineup lists him
-                    played = a is not None and aid in a.listed and aid not in a.sits
-                elif a is not None and a.report_in:
-                    played = aid not in a.sits
-                else:
-                    played = bool(r.played) and not (a is not None and aid in a.sits)
+                played = _expected_to_play(r, aid, a)
                 if a is not None and a.lineup_known:
                     starter = aid in a.starters
                 else:
