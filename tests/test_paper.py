@@ -176,5 +176,66 @@ def test_game_model_gets_little_trust_by_default(tmp_path):
     eng = PaperEngine(con, DbMarketData(con), EngineConfig(strategies=("game_model",)))
     eng.step(T0)
     assert con.execute("SELECT COUNT(*) FROM paper_orders").fetchone()[0] == 0
-    assert SizingRules().shrink_for("prop_model", "KXNBAPTS-X-Y-10") == 0.5
+    assert SizingRules().shrink_for("prop_model", "KXNBAPTS-X-Y-10") == 0.3
     assert SizingRules().shrink_for(ticker="KXNBAGAME-26DEC04SASDAL-DAL") == 0.1
+
+
+PEV = "KXNBAPRA-26DEC04SASDAL"
+
+
+def _prop(con, pid, line, p_yes, bid, ask, team="SAS", ts=T0 - 60_000):
+    t = f"{PEV}-{pid}-{line}"
+    con.execute("INSERT INTO prop_predictions (sport, model, model_version, kalshi_ticker, kalshi_event, game_id,"
+                " player, player_id, team, stat, line, p_yes, pred_mean, tip_ms, created_ms)"
+                " VALUES ('nba','m','t',?,?,'1',?,?,?,'pra',?,?,20,?,?)",
+                (t, PEV, f"Player {pid}", pid, team, line, p_yes, TIP, ts))
+    _snap(con, t, ts, [[bid, 500]], [[round(1 - ask, 2), 500]])
+    return t
+
+
+def _prop_engine(tmp_path):
+    con = _db(tmp_path)
+    return con, PaperEngine(con, DbMarketData(con), EngineConfig(strategies=("prop_model",)))
+
+
+def test_prop_blend_is_0_3_and_bets_a_real_edge(tmp_path):
+    con, eng = _prop_engine(tmp_path)
+    t = _prop(con, "A", 15, 0.62, 0.47, 0.48)  # 14.5c gap -> .475 + .3*.145 = .5185 vs 48c ask
+    eng.step(T0)
+    o = con.execute("SELECT * FROM paper_orders").fetchall()
+    assert len(o) == 1 and o[0]["ticker"] == t and o[0]["side"] == "yes"
+    assert "sized at 52%" in o[0]["reason"]
+
+
+def test_one_far_rung_skips_the_players_whole_ladder(tmp_path):
+    con, eng = _prop_engine(tmp_path)
+    _prop(con, "A", 15, 0.62, 0.47, 0.48)   # would be a bet on its own
+    _prop(con, "A", 20, 0.52, 0.28, 0.29)   # 23.5c gap on the next rung
+    _prop(con, "B", 15, 0.62, 0.47, 0.48)   # another player: unaffected
+    eng.step(T0)
+    o = con.execute("SELECT ticker FROM paper_orders").fetchall()
+    assert [r[0] for r in o] == [f"{PEV}-B-15"]
+    msgs = [r[0] for r in con.execute("SELECT message FROM paper_log WHERE level='skip'")]
+    assert any("Skipped all of Player A's pra lines" in m for m in msgs)
+
+
+def test_team_alarm_stops_a_teams_props(tmp_path):
+    con, eng = _prop_engine(tmp_path)
+    for i in range(6):   # 6 of 20 PHI markets 15c+ under Kalshi: 30% > 20% alarm
+        _prop(con, f"F{i}", 10, 0.45, 0.61, 0.62, team="PHI")
+    for i in range(14):
+        _prop(con, f"G{i}", 15, 0.62, 0.47, 0.48, team="PHI")
+    _prop(con, "S", 15, 0.62, 0.47, 0.48, team="SAS")
+    eng.step(T0)
+    tickers = [r[0] for r in con.execute("SELECT ticker FROM paper_orders")]
+    assert tickers == [f"{PEV}-S-15"]
+    warn = [r[0] for r in con.execute("SELECT message FROM paper_log WHERE level='warn'")]
+    assert any("Not betting PHI props" in m for m in warn)
+
+
+def test_account_shows_rules_after_a_deploy_changes_them(tmp_path):
+    con, eng = _prop_engine(tmp_path)
+    con.execute("INSERT INTO paper_accounts (name, start_cash, cash, status, settings_json, created_ms, updated_ms)"
+                " VALUES ('old', 100, 100, 'running', ?, ?, ?)", (json.dumps({"shrink": 0.5}), T0, T0))
+    a = eng.account()
+    assert json.loads(a["settings_json"])["shrink"] == 0.3

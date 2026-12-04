@@ -29,6 +29,7 @@ class Candidate:
     title: str | None = None
     player_id: str | None = None
     player_name: str | None = None
+    team: str | None = None   # player's team (props), for the team gap alarm
     note: str = ""            # extra plain-English context for the reason line
 
 
@@ -105,7 +106,7 @@ def prop_model(con: sqlite3.Connection, now_ms: int, w: Window) -> list[Candidat
             out.append(Candidate(
                 "prop_model", r["kalshi_ticker"], side, p, int(r["tip_ms"]), ev, game_key_of(ev),
                 f"prop_{stat}", group=f"prop:{game_key_of(ev)}:{r.get('player_id') or name}:{stat}",
-                title=title, player_id=r.get("player_id"), player_name=name, note=proj))
+                title=title, player_id=r.get("player_id"), player_name=name, team=r.get("team"), note=proj))
     return out
 
 

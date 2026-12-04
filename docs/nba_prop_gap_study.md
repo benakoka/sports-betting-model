@@ -4,7 +4,7 @@ The paper trader blends the prop model 50/50 with Kalshi's mid, needs 3c edge
 after fees, and skips any market where |model - mid| > 20c (`max_edge`), on
 the theory that a gap that big means news the model hasn't seen. Ben asked
 whether that's a valid reason, and whether so many big gaps mean the model is
-inaccurate. This is the answer. No trading behaviour was changed.
+inaccurate. This is the answer. Ben approved the recommended rule changes, and they ship in PR 21 (section 4).
 
 ## Short answer
 
@@ -128,7 +128,7 @@ Model and data fixes (root causes):
    never see teammate absences properly. PR 20 adds synthetic DNP rows.
 3. hoopR lags ~3 days. PR 20 fills recent finished games from ESPN.
 
-Trading rules (need Ben's OK before changing):
+Trading rules (Ben approved 2026-12-04; applied in PR 21):
 1. Replace the per-market cap with a **per-player-stat projection check**.
    Compare the model's projected mean with the mean implied by Kalshi's
    ladder. If they differ by more than ~1.5 SD of the stat, skip the whole

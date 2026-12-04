@@ -65,6 +65,19 @@ def run_model_command(args, settings) -> int:
                 verdict = "model beats Kalshi" if r["ll_model"] < r["ll_market"] else "Kalshi beats model"
                 print(f"  {r['kind']:<14} n={r['n']:<5} model {r['ll_model']:.4f}  Kalshi {r['ll_market']:.4f}  "
                       f"blend {r['ll_blend']:.4f}  ({verdict})")
+            from ...paper.sizing import SizingRules
+
+            rules = SizingRules()
+            for fam, weight in (("prop", rules.shrink), ("game", rules.shrink_game)):
+                k = SC.kept_share(con, fam)
+                if not k["n"]:
+                    continue
+                print(f"{fam} gaps, last 30 days: {k['kept']:.0%} of the model's claimed edge was real "
+                      f"(n={k['n']}; the paper trader trusts the model {weight:.0%})")
+                for b in k["buckets"]:
+                    kept = "–" if b["kept"] is None else f"{b['kept']:.0%}"
+                    print(f"  gap {b['bucket']:>5}c  n={b['n']:<5} claimed {b['claimed_c']:5.1f}c  "
+                          f"real {b['realized_c']:5.1f}c  kept {kept}")
         finally:
             con.close()
         return 0

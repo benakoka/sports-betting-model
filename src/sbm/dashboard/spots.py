@@ -58,6 +58,36 @@ def _edge(p_model: float, bid: float | None, ask: float | None, ticker: str, rul
     return best
 
 
+def _team_code(team) -> str | None:
+    if isinstance(team, dict):
+        return team.get("code")
+    return team
+
+
+def _prop_screens(props: list[dict], rules: SizingRules) -> tuple[dict, dict]:
+    """The engine's whole-ladder check and team alarm (sbm.paper.engine._gap_screen),
+    on the app's prop rows: worst gap per player stat line, and the share of each
+    team's prop markets that are far from Kalshi."""
+    worst: dict[tuple, float] = {}
+    n: dict[tuple, int] = {}
+    big: dict[tuple, int] = {}
+    for p in props:
+        yb, ya = p.get("bid"), p.get("ask")
+        if p.get("model") is None or yb is None or ya is None or not (0 < yb < ya < 1):
+            continue
+        gap = p["model"] - (yb + ya) / 2
+        k = (p.get("game_key"), p.get("player_id") or p.get("player"), p.get("stat"))
+        if abs(gap) > abs(worst.get(k, 0.0)):
+            worst[k] = gap
+        tk = (p.get("game_key"), _team_code(p.get("team")))
+        if tk[1]:
+            n[tk] = n.get(tk, 0) + 1
+            big[tk] = big.get(tk, 0) + (abs(gap) >= rules.team_gap_level)
+    alarm = {k: big[k] / v for k, v in n.items()
+             if v >= rules.team_gap_min_markets and big[k] / v > rules.team_gap_alarm}
+    return worst, alarm
+
+
 def _clock(ms: int) -> str:
     return datetime.fromtimestamp(ms / 1000, PT).strftime("%-I:%M %p")
 
@@ -107,6 +137,7 @@ def spots(con: sqlite3.Connection, games: list[dict], props: list[dict], paper_v
                           "player": p.get("player"), "player_id": p.get("player_id"), "stat": p["stat"],
                           "photo": p.get("photo"), "initials": p.get("initials"), "projection": p.get("projection")})
 
+    ladder_gap, team_alarm = _prop_screens(props, rules)
     out = []
     for c in cands:
         e = _edge(c["p"], c["bid"], c["ask"], c["ticker"], rules)
@@ -114,10 +145,23 @@ def spots(con: sqlite3.Connection, games: list[dict], props: list[dict], paper_v
             continue
         status, reason = None, None
         opens = c["tip"] - window.open_before_ms
+        line_key = (c["game_key"], c.get("player_id") or c.get("player"), c.get("stat"))
+        team_key = (c["game_key"], _team_code(c.get("team")))
         if abs(e["gap"]) > rules.max_edge:
             status = "gap"
             reason = (f"Not betting: model and Kalshi are {abs(e['gap']) * 100:.0f}¢ apart, more than the "
-                      f"{rules.max_edge * 100:.0f}¢ the bot trusts. Usually news the model hasn't seen.")
+                      f"{rules.max_edge * 100:.0f}¢ the bot trusts. Usually a model input error "
+                      "(minutes, roster) rather than an edge.")
+        elif c["kind"] == "prop" and team_key in team_alarm:
+            status = "gap"
+            reason = (f"Not betting {team_key[1]} props tonight: {team_alarm[team_key]:.0%} of them are "
+                      f"{rules.team_gap_level * 100:.0f}¢+ away from Kalshi (normal is about 5%), which "
+                      "usually means the model's inputs for this team are wrong.")
+        elif c["kind"] == "prop" and abs(ladder_gap.get(line_key, 0.0)) > rules.max_edge:
+            status = "gap"
+            reason = (f"Not betting: another of {c['player']}'s lines is "
+                      f"{abs(ladder_gap[line_key]) * 100:.0f}¢ away from Kalshi, and every line uses the same "
+                      "projection, so the bot skips them all.")
         elif e["edge"] < rules.min_edge:
             continue  # after blending with Kalshi and fees there's no real edge: not a spot
         if status is None and c["ticker"] in held_tickers:

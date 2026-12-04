@@ -100,6 +100,11 @@ class PaperEngine:
         row = self.con.execute(
             "SELECT * FROM paper_accounts WHERE status!='archived' ORDER BY id DESC LIMIT 1").fetchone()
         if row:
+            cur = self.cfg.settings_json()
+            if row["settings_json"] != cur:  # rules changed by a deploy: show (and use) the new ones
+                with self._tx():
+                    self.con.execute("UPDATE paper_accounts SET settings_json=? WHERE id=?", (cur, row["id"]))
+                row = self.con.execute("SELECT * FROM paper_accounts WHERE id=?", (row["id"],)).fetchone()
             return row
         return self._new_account(self.cfg.start_cash, self.md.now_ms)
 
@@ -336,10 +341,13 @@ class PaperEngine:
         # Evaluate every candidate, then place the best ones first.
         scored = []
         cands = self.candidates(ts)
+        blocked = self._gap_screen(cands, aid, ts)
         held = set()
         for c in cands:
             if c.ticker in busy_tickers or f"{c.strategy}|{c.group}" in taken_groups:
                 held.add(c.group)
+                continue
+            if c.group in blocked:
                 continue
             try:
                 ev = self._evaluate(c, aid, ts)
@@ -361,6 +369,62 @@ class PaperEngine:
             else:
                 capped += 1
         self._activity(aid, self._summary(cands, scored, placed, capped, ts, len(held)))
+
+    def _gap_screen(self, cands: list[S.Candidate], aid: int, ts: int) -> set[str]:
+        """Prop groups (one player's stat line) not to bet this cycle.
+
+        A big model-vs-Kalshi gap on props is usually a wrong player projection
+        (minutes, role, a stale box score), not a mispriced rung, and every rung
+        of the ladder rests on that projection. So:
+          * ladder check: one rung more than max_edge off skips the whole line;
+          * team alarm: if too many of a team's markets are far off, its inputs
+            are probably broken tonight, so skip all of that team's props.
+        Uses the cheap top-of-book quote; markets without a fresh quote don't count."""
+        rules = self.cfg.rules
+        worst: dict[str, tuple[float, S.Candidate]] = {}
+        team_n: dict[tuple[str, str], int] = {}
+        team_big: dict[tuple[str, str], int] = {}
+        team_groups: dict[tuple[str, str], set[str]] = {}
+        seen: set[str] = set()
+        for c in cands:
+            if c.strategy != "prop_model" or c.ticker in seen:
+                continue
+            seen.add(c.ticker)
+            q = self.md.quote(c.ticker)
+            if not q or q[0] is None or q[1] is None or not (0 < q[0] < q[1] < 1):
+                continue
+            p_yes = c.p_model if c.side == "yes" else 1 - c.p_model
+            gap = p_yes - (q[0] + q[1]) / 2
+            if c.group not in worst or abs(gap) > abs(worst[c.group][0]):
+                worst[c.group] = (gap, c)
+            if c.team:
+                k = (c.game_key, c.team)
+                team_n[k] = team_n.get(k, 0) + 1
+                team_big[k] = team_big.get(k, 0) + (abs(gap) >= rules.team_gap_level)
+                team_groups.setdefault(k, set()).add(c.group)
+        blocked: set[str] = set()
+        for k, n in team_n.items():
+            share = team_big[k] / n
+            if n >= rules.team_gap_min_markets and share > rules.team_gap_alarm:
+                blocked |= team_groups[k]
+                key = ("team-alarm", k)
+                last = self._skip_seen.get(key)
+                if last is None or ts - last >= self.cfg.skip_log_every_ms:
+                    self._skip_seen[key] = ts
+                    self._log(aid, ts, "warn", "prop_model", None,
+                              f"Not betting {k[1]} props in {k[0]}: {share:.0%} of their {n} prop markets are "
+                              f"{rules.team_gap_level * 100:.0f}c+ away from Kalshi (normal is about 5%). That "
+                              "usually means tonight's inputs for this team are wrong (minutes, roster, injuries).")
+        for grp, (gap, c) in worst.items():
+            if abs(gap) > rules.max_edge and grp not in blocked:
+                blocked.add(grp)
+                p_yes = c.p_model if c.side == "yes" else 1 - c.p_model
+                self._skip(aid, ts, c, "ladder",
+                           f"Skipped all of {c.player_name or 'this player'}'s {c.market_kind.replace('prop_', '')} "
+                           f"lines: on {c.title} the model says {p_yes:.0%} vs Kalshi "
+                           f"{(p_yes - gap) * 100:.0f}c, a {abs(gap) * 100:.0f}c gap. Every rung uses the same "
+                           "projection, so it's probably a model input error, not an edge.")
+        return blocked
 
     def _summary(self, cands, scored, placed, capped, ts, held: int = 0) -> str:
         rules = self.cfg.rules
@@ -441,8 +505,8 @@ class PaperEngine:
             if raw_gap > 0:
                 self._skip(aid, ts, c, "maxedge",
                            f"Skipped {self._label(c)} {c.side.upper()}: model {c.p_model:.0%} vs Kalshi "
-                           f"{mid_side * 100:.0f}c is too big a gap to trust (likely news the model "
-                           "hasn't seen).")
+                           f"{mid_side * 100:.0f}c is too big a gap to trust (usually a model input error "
+                           "or news the model hasn't seen).")
             return None
         p_eff = shrunk_p(c.p_model, mid_side, rules.shrink_for(c.strategy, c.ticker))
         best = None
