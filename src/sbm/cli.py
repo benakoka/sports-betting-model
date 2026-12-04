@@ -53,7 +53,7 @@ async def _markets(settings: Settings) -> None:
     venue = KalshiVenue(settings)
     now = datetime.now(timezone.utc)
     try:
-        for sport in get_sports(settings.sports):
+        for sport in get_sports(settings.sports, settings.market_kinds):
             markets = await venue.discover_markets(sport)
             tracked = [m for m in markets if is_in_window(m, now, settings)]
             print(f"{sport.name}: {len(markets)} open markets, {len(tracked)} in the tracking window")
@@ -80,6 +80,15 @@ def main(argv: list[str] | None = None) -> int:
     pr = msub.add_parser("predict", help="predict upcoming games and store them")
     pr.add_argument("--days", type=float, default=2.0, help="how far ahead to predict")
     pr.add_argument("--no-store", action="store_true", help="print only")
+    pbt = msub.add_parser("props-backtest", help="player prop model: walk-forward backtest vs Kalshi")
+    pbt.add_argument("--out", default="reports", help="directory for the report")
+    pbt.add_argument("--stats", default="points,rebounds,assists,threes,pra")
+    pbt.add_argument("--no-oracle", action="store_true", help="skip the lineup-aware comparison run")
+    pbt.add_argument("--rps", type=float, default=8.0, help="Kalshi requests/s for price history")
+    ppr = msub.add_parser("props-predict", help="price open Kalshi player props and store them")
+    ppr.add_argument("--stats", default="points,rebounds,assists,threes,pra")
+    ppr.add_argument("--days", type=float, default=2.0)
+    ppr.add_argument("--no-store", action="store_true", help="print only")
     args = parser.parse_args(argv)
 
     _setup_logging(args.verbose)

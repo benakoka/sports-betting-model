@@ -43,6 +43,28 @@ CREATE TABLE IF NOT EXISTS model_predictions (
 CREATE INDEX IF NOT EXISTS idx_pred_game ON model_predictions (sport, game_id, created_ms);
 CREATE INDEX IF NOT EXISTS idx_pred_tip ON model_predictions (sport, tip_ms);
 
+CREATE TABLE IF NOT EXISTS prop_predictions (
+    id INTEGER PRIMARY KEY,
+    sport TEXT NOT NULL,
+    model TEXT NOT NULL,
+    model_version TEXT NOT NULL,
+    kalshi_ticker TEXT NOT NULL,    -- e.g. KXNBAPTS-26DEC04SASDAL-DALMCHRISTIE00-15
+    kalshi_event TEXT,
+    game_id TEXT,                   -- ESPN game id
+    player TEXT,                    -- display name
+    player_id TEXT,                 -- ESPN athlete id
+    team TEXT,
+    stat TEXT NOT NULL,             -- points | rebounds | assists | threes | pra | ...
+    line REAL NOT NULL,             -- YES wins if stat >= line (Kalshi's "N+")
+    p_yes REAL NOT NULL,            -- probability the YES side wins
+    pred_mean REAL,                 -- projected stat
+    pred_minutes REAL,
+    tip_ms INTEGER,
+    created_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_prop_pred ON prop_predictions (sport, kalshi_ticker, created_ms);
+CREATE INDEX IF NOT EXISTS idx_prop_pred_tip ON prop_predictions (sport, tip_ms);
+
 CREATE TABLE IF NOT EXISTS model_runs (
     id INTEGER PRIMARY KEY,
     sport TEXT NOT NULL,
@@ -84,6 +106,32 @@ def write_predictions(con: sqlite3.Connection, sport: str, model: str, version: 
         " away_team, p_home, pred_margin, pred_total, kalshi_event, kalshi_home_ticker,"
         " kalshi_away_ticker, features_json, created_ms) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         rows)
+    con.commit()
+    return len(rows)
+
+
+def write_prop_predictions(con: sqlite3.Connection, sport: str, model: str, version: str,
+                           preds: pd.DataFrame) -> int:
+    """preds columns: ticker, event_ticker, game_id, player_name, athlete_id,
+    team_code, stat, threshold, p_yes, mu, min_pred, tip_utc. Append-only."""
+    now = int(time.time() * 1000)
+    rows = []
+    for r in preds.to_dict("records"):
+        tip = r.get("tip_utc")
+        rows.append((
+            sport, model, version, r["ticker"], r.get("event_ticker"),
+            None if r.get("game_id") is None or pd.isna(r.get("game_id")) else str(int(r["game_id"])),
+            r.get("player_name"),
+            None if r.get("athlete_id") is None or pd.isna(r.get("athlete_id")) else str(int(r["athlete_id"])),
+            r.get("team_code"), r["stat"], float(r["threshold"]), float(r["p_yes"]),
+            _num(r.get("mu")), _num(r.get("min_pred")),
+            int(pd.Timestamp(tip).timestamp() * 1000) if tip is not None and pd.notna(tip) else None,
+            now,
+        ))
+    con.executemany(
+        "INSERT INTO prop_predictions (sport, model, model_version, kalshi_ticker, kalshi_event,"
+        " game_id, player, player_id, team, stat, line, p_yes, pred_mean, pred_minutes, tip_ms,"
+        " created_ms) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
     con.commit()
     return len(rows)
 

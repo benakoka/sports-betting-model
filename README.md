@@ -9,6 +9,9 @@ a dashboard to watch and control it. Two pieces exist so far:
    win probabilities for every game, a walk-forward backtest against
    sportsbook closing lines and Kalshi prices, and predictions written to the
    logger's database. Results: [docs/nba_model_report.md](docs/nba_model_report.md).
+3. **NBA player prop model** ([jump](#nba-player-props)): P(stat >= N) for
+   every Kalshi player prop, backtested against Kalshi's prices. Results:
+   [docs/nba_props_report.md](docs/nba_props_report.md).
 
 Why we need our own logger: Kalshi keeps past trades and price candles, but
 not past order book depth. Without recorded books there's no honest way to
@@ -18,8 +21,13 @@ There is **no order placement code** in this repo.
 
 ## What it records
 
-For every NBA moneyline, spread and total market whose game is within the
-next 48 hours (or finished less than 6 hours ago):
+For every NBA moneyline, spread, total and player prop market (points,
+rebounds, assists, threes, points+rebounds+assists, steals, blocks,
+double-double, triple-double) whose game is within the next 48 hours (or
+finished less than 6 hours ago). Props add roughly 500-900 markets per game
+night on top of ~190 game markets, so expect several times the disk use;
+`SBM_MARKET_KINDS` limits what is logged, e.g. `SBM_MARKET_KINDS=game,spread,total`
+to go back to game markets only, or `game,prop_*`.
 
 | Table | Contents |
 |---|---|
@@ -183,6 +191,39 @@ come from, in order of promise:
 3. **Maker execution.** Resting orders earn the spread instead of paying it,
    but fills are adversely selected; the logged order books will tell us how
    much.
+
+## NBA player props
+
+```bash
+sbm model props-backtest      # Kalshi prop markets + prices, walk-forward model, report
+sbm model props-predict       # price every open Kalshi prop -> prop_predictions table
+```
+
+The first backtest run downloads 1-minute candles for ~160k prop markets
+(about 2.5 hours without an API key, mostly last season's markets, which
+Kalshi serves one per request); later runs only fetch new markets.
+
+**Markets.** Kalshi lists one YES/NO market per player per threshold
+("Scoot Henderson: 30+ points"): points, rebounds, assists, threes,
+points+rebounds+assists, steals, blocks, double/triple-double, plus
+"protected" twins that barely trade. Thresholds sit on a fixed ladder, not at
+a sportsbook-style median. A player who never enters the game settles at a
+"fair price", so those markets are left out of scoring. Props are not on
+Kalshi's maker-fee list.
+
+**Model** (`modeling/nba/props.py`): expected minutes (gradient boosting on
+recent minutes, starts, rest, teammates who missed the last game), then a
+boosted Poisson model of the stat from projected minutes, recent per-minute
+rates, the opponent's allowance for that stat, pace and home/away, then a
+negative binomial around that mean (dispersion fitted per stat) for
+P(stat >= N). Refit monthly on all earlier player-games (2019 on).
+
+Tested and dropped because they didn't improve walk-forward log loss:
+sportsbook game spread/total, position-vs-defense, the share of each team's
+usual production that is missing, and a player's shrunk history vs the
+opponent (`add_matchup_features`, kept in the code for reference).
+
+**Result: no pre-game edge.** See [docs/nba_props_report.md](docs/nba_props_report.md).
 
 ### Where predictions go
 

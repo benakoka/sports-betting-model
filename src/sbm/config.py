@@ -37,6 +37,9 @@ def _env_float(name: str, default: float) -> float:
 @dataclass(slots=True)
 class Settings:
     sports: list[str] = field(default_factory=lambda: ["nba"])
+    # Market groups to log, by kind ("game", "prop_points") or prefix
+    # ("prop_*"). Empty = every group in the sport registry.
+    market_kinds: list[str] = field(default_factory=list)
     db_path: Path = Path("data/market_data.sqlite3")
 
     kalshi_env: str = "prod"
@@ -83,6 +86,7 @@ class Settings:
         key_path = env.get("KALSHI_PRIVATE_KEY_PATH")
         return cls(
             sports=[s.strip().lower() for s in env.get("SBM_SPORTS", "nba").split(",") if s.strip()],
+            market_kinds=[k.strip() for k in env.get("SBM_MARKET_KINDS", "").split(",") if k.strip()],
             db_path=Path(env.get("SBM_DB_PATH", "data/market_data.sqlite3")),
             kalshi_env=kalshi_env,
             kalshi_api_key_id=env.get("KALSHI_API_KEY_ID") or None,

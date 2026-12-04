@@ -47,6 +47,36 @@ def run_model_command(args, settings) -> int:
             con.close()
             print(f"stored {n} predictions in {settings.db_path}")
         return 0
+    if args.model_cmd == "props-backtest":
+        from . import prop_backtest as PB
+
+        stats = [x.strip() for x in args.stats.split(",") if x.strip()]
+        res = PB.full_run(stats, oracle=not args.no_oracle, rps=args.rps)
+        out = Path(args.out)
+        out.mkdir(parents=True, exist_ok=True)
+        md = PB.report_markdown(res)
+        (out / "nba_props_backtest.md").write_text(md)
+        print(md)
+        return 0
+
+    if args.model_cmd == "props-predict":
+        from . import prop_pipeline as PP
+        from .props import MODEL_NAME as PROP_MODEL, MODEL_VERSION as PROP_VERSION
+
+        stats = [x.strip() for x in args.stats.split(",") if x.strip()]
+        preds = PP.predict_open_props(stats, days_ahead=args.days)
+        if preds.empty:
+            print("no open prop markets for upcoming games")
+            return 0
+        for r in preds.sort_values(["tip_utc", "ticker"]).itertuples():
+            print(f"{r.tip_utc:%Y-%m-%d %H:%MZ}  {r.player_name:<24} {r.stat:<8} {int(r.threshold):>3}+  "
+                  f"proj {r.mu:5.1f} in {r.min_pred:4.1f} min  P(yes) {r.p_yes:.3f}  {r.ticker}")
+        if not args.no_store:
+            con = store.connect(settings.db_path)
+            n = store.write_prop_predictions(con, "nba", PROP_MODEL, PROP_VERSION, preds)
+            con.close()
+            print(f"stored {n} prop predictions in {settings.db_path}")
+        return 0
     return 1
 
 
