@@ -51,7 +51,7 @@ def match_players(mk: pd.DataFrame, feat: pd.DataFrame) -> pd.DataFrame:
 def build_eval_rows(stats: list[str], seasons=(2026, 2027)) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Returns (feat, rows). rows = one per Kalshi prop market whose player
     played, with outcome y (1 = YES won) and the realised stat."""
-    box = P.load_box(list(range(2019, max(seasons) + 1)))
+    box = P.add_missing_absences(P.load_box(list(range(2019, max(seasons) + 1))))
     feat = P.build_features(box)
     mk = PM.load_prop_markets(stats)
     mk = PM.attach_games(mk, list(seasons))
@@ -258,7 +258,10 @@ def upcoming_player_rows(box: pd.DataFrame, games: pd.DataFrame, avail: dict | N
                 continue
             for r in tr.itertuples():
                 aid = int(r.athlete_id)
-                if a is not None and a.report_in:
+                if bool(getattr(r, "synth", False)):
+                    # had no box row last game (sat, unexplained): back only if tonight's lineup lists him
+                    played = a is not None and aid in a.listed and aid not in a.sits
+                elif a is not None and a.report_in:
                     played = aid not in a.sits
                 else:
                     played = bool(r.played) and not (a is not None and aid in a.sits)
@@ -302,7 +305,9 @@ def predict_open_props(stats: list[str], *, days_ahead: float = 2.0, now: pd.Tim
     from . import data as D
 
     season = D.current_season()
-    box = P.load_box(list(range(train_from_season - 1, season + 1)))
+    # Absent players get rows (ESPN omits most of them): +0.0005 ladder log
+    # loss in the walk-forward test, better in 19 of 25 month x stat cells.
+    box = P.add_missing_absences(P.load_box(list(range(train_from_season - 1, season + 1))))
     up_games = D.load_upcoming(season)
     now = now if now is not None else pd.Timestamp.now(tz="UTC")
     up_games = up_games[(up_games.tip_utc > now - pd.Timedelta(hours=1))
