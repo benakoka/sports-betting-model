@@ -422,8 +422,14 @@ def news(con: sqlite3.Connection, sport: str = "nba", limit: int = 60) -> list[d
         return []
     cols = columns(con, "news_events")
     order = "COALESCE(detected_ms, ts_ms)" if {"detected_ms", "ts_ms"} <= cols else "rowid"
-    where = "WHERE sport=?" if "sport" in cols else ""
-    params: tuple = ((sport,) if where else ()) + (limit,)
+    conds, params = [], []
+    if "sport" in cols:
+        conds.append("sport=?")
+        params.append(sport)
+    if "is_baseline" in cols:  # first-run snapshot rows aren't news
+        conds.append("COALESCE(is_baseline, 0)=0")
+    where = ("WHERE " + " AND ".join(conds)) if conds else ""
+    params = tuple(params) + (limit,)
     rows = con.execute(f"SELECT * FROM news_events {where} ORDER BY {order} DESC LIMIT ?", params)
     return [{k: r[k] for k in r.keys() if k != "raw_json"} for r in rows]
 

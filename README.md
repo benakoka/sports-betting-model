@@ -81,7 +81,8 @@ src/sbm/
   collector.py       the logger loop (discovery, stream or poll, checkpoints)
   venues/base.py     Venue interface: everything venue-specific goes behind it
   venues/kalshi/     Kalshi adapter: auth, REST, websocket, payload parsing
-deploy/              systemd unit for an always-on server
+  news/              news watcher (see below)
+deploy/              systemd units for an always-on server
 ```
 
 **Adding a sport** = adding an entry to `sports.py` with the venue's series
@@ -96,6 +97,7 @@ Vultr, roughly $5–10/month). Budget ~40 GB of disk: a test run wrote about
 25 MB per hour of live games in polling mode, and streaming writes more.
 `deploy/sbm-logger.service` runs it under systemd with automatic restarts.
 
+<<<<<<< HEAD
 ## Phone dashboard
 
 `sbm dashboard` serves a small read-only web app (standard library only, no
@@ -132,3 +134,39 @@ addresses are refused as a second guard.
 
 Optional `.env`: `SBM_KALSHI_KEY_EXPIRES=2026-12-11T03:22:00Z` shows a
 reminder two days before Kalshi's location check on the API key lapses.
+=======
+## News watcher
+
+`sbm news run` (systemd unit `sbm-news`) runs next to the logger and records
+NBA injury, lineup and reporter news into the same SQLite file, with two
+timestamps per row: when the source says it published (`ts_ms`) and when we
+first saw it (`detected_ms`). The goal is to measure whether Kalshi game and
+player prop prices reprice slowly after news. It never places orders.
+
+| Source | What | How fast |
+|---|---|---|
+| `injury_report` | Official NBA injury report PDF | New file every 15 min, fetched ~4 s after it lands |
+| `lineups` | nba.com starting lineups (expected, confirmed, inactive) | Polled every 10 s on game days, If-Modified-Since |
+| `rotowire` | RotoWire player news with structured injury status, read from nba.com/stats/fantasynews | Polled every 20 s |
+| `bluesky` | Reporter posts pushed live by Bluesky's Jetstream: Shams mirror, RotoWire NBA, Hoops Rumors, Scotto, Stein, Slater and others | About 1 s after the post |
+| `espn` | ESPN injuries feed | Polled every 30 s |
+| `realgm` | RealGM Wiretap RSS (trades, signings, longer injuries) | Polled every 60 s |
+
+Each change is one row in `news_events` (a status that didn't change is not
+repeated). The first run of a source stores its current state with
+`is_baseline=1`, which analysis skips. Free-text posts are tagged with the
+player and team they mention. `news_market_links` connects each event to the
+Kalshi markets of that game, and marks player props on the same player.
+
+```bash
+sbm news status            # per-source health and row counts
+sbm news recent -n 50      # latest events, with the source's publish-to-seen delay
+sbm news race --hours 168  # which source reported each player status first
+sbm news impact --hours 24 > impact.csv   # Kalshi mid moves around each event
+sbm news link --hours 72   # re-link events after new markets (props) are discovered
+```
+
+Not included: X (paid API, pay-per-use), Unabated / Tabs (paid Discord
+alerts), Reddit (needs OAuth), PrizePicks and Underdog (block scripts).
+`sbm news race` is how we decide whether a paid feed would be worth it.
+>>>>>>> origin/main
