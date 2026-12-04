@@ -1,0 +1,17 @@
+# News watcher: injury reports, lineups, RotoWire, ESPN, Bluesky, RealGM.
+# Runs next to sbm-logger and writes to the same SQLite file.
+#   sudo systemctl enable --now sbm-news && journalctl -u sbm-news -f
+[Unit]
+Description=Sports news watcher
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=sbm
+WorkingDirectory=/opt/sports-betting-model
+ExecStart=/opt/sports-betting-model/.venv/bin/sbm news run
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
