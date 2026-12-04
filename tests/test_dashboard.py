@@ -360,3 +360,42 @@ def test_paper_control_over_http(tmp_path):
         assert code == 200 and paper.read_control(tmp_path)["reset"] is True
     finally:
         httpd.shutdown()
+
+
+def test_board_postponed_and_stale_games(tmp_path):
+    from sbm.dashboard import demo, live_view
+
+    db = tmp_path / "market_data.sqlite3"
+    demo.build(db)
+    con = sqlite3.connect(db)
+    key = con.execute("SELECT game_key FROM live_games WHERE status='scheduled' LIMIT 1").fetchone()[0]
+    con.execute("UPDATE live_games SET status='postponed' WHERE game_key=?", (key,))
+    # a game only the logger knows about, tipped two days ago: dropped, not shown as upcoming
+    gone = next(k for (k,) in con.execute("SELECT game_key FROM live_games WHERE status='closed'"))
+    con.execute("DELETE FROM live_games WHERE game_key=?", (gone,))
+    con.commit()
+    con.close()
+    ro = data.connect_ro(db)
+    try:
+        games = {g["key"]: g for g in live_view.board(ro)}
+    finally:
+        ro.close()
+    assert games[key]["state"] == "off"
+    assert gone not in games
+    assert list(games.values())[-1]["state"] == "off"  # sorted last
+
+
+def test_gzip_json(db):
+    import gzip as gz
+    app = App(db, sample_growth=False)
+    tok = app.auth.setup("135790")
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        req = urllib.request.Request(f"http://127.0.0.1:{httpd.server_address[1]}/api/app",
+                                     headers={"Cookie": f"sbm_session={tok}", "Accept-Encoding": "gzip"})
+        with urllib.request.urlopen(req) as r:
+            assert r.headers.get("Content-Encoding") == "gzip"
+            assert "games" in json.loads(gz.decompress(r.read()))
+    finally:
+        httpd.shutdown()
