@@ -27,7 +27,8 @@ def run_model_command(args, settings) -> int:
         return 0
 
     if args.model_cmd == "predict":
-        ds = pipeline.build_dataset(seasons=None, with_kalshi=True, kalshi_prices=False)
+        ds = pipeline.build_dataset(seasons=None, with_kalshi=True, kalshi_prices=False,
+                                    db_path=settings.db_path)
         stale = pipeline.missing_recent_results(ds)
         if stale:
             print(f"WARNING: {stale} finished games have no box score yet (the hoopR mirror lags "
@@ -40,7 +41,8 @@ def run_model_command(args, settings) -> int:
         preds["away"] = preds.away_id.map(_abbr(ds))
         for r in preds.itertuples():
             print(f"{r.tip_utc:%Y-%m-%d %H:%MZ}  {r.away:>4} @ {r.home:<4}  P(home) {r.p_home:.3f}  "
-                  f"margin {r.pred_margin:+.1f}  {getattr(r, 'kalshi_event', '') or ''}")
+                  f"margin {r.pred_margin:+.1f}  lineups: {r.lineup_source:<13} "
+                  f"{getattr(r, 'kalshi_event', '') or ''}")
         if not args.no_store:
             con = store.connect(settings.db_path)
             n = store.write_predictions(con, "nba", pipeline.MODEL_NAME, pipeline.MODEL_VERSION, preds)
@@ -64,13 +66,14 @@ def run_model_command(args, settings) -> int:
         from .props import MODEL_NAME as PROP_MODEL, MODEL_VERSION as PROP_VERSION
 
         stats = [x.strip() for x in args.stats.split(",") if x.strip()]
-        preds = PP.predict_open_props(stats, days_ahead=args.days)
+        preds = PP.predict_open_props(stats, days_ahead=args.days, db_path=settings.db_path)
         if preds.empty:
             print("no open prop markets for upcoming games")
             return 0
         for r in preds.sort_values(["tip_utc", "ticker"]).itertuples():
             print(f"{r.tip_utc:%Y-%m-%d %H:%MZ}  {r.player_name:<24} {r.stat:<8} {int(r.threshold):>3}+  "
-                  f"proj {r.mu:5.1f} in {r.min_pred:4.1f} min  P(yes) {r.p_yes:.3f}  {r.ticker}")
+                  f"proj {r.mu:5.1f} in {r.min_pred:4.1f} min  P(yes) {r.p_yes:.3f}  {r.ticker}"
+                  + (f"  [out: {r.teammates_out}]" if r.teammates_out else ""))
         if not args.no_store:
             con = store.connect(settings.db_path)
             n = store.write_prop_predictions(con, "nba", PROP_MODEL, PROP_VERSION, preds)

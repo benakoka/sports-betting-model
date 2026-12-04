@@ -33,8 +33,8 @@ log = logging.getLogger(__name__)
 class PredictionRefresher(threading.Thread):
     """Re-runs the prediction commands on a schedule while games are near."""
 
-    def __init__(self, db_path: Path, stop: threading.Event, *, game_every_s: float = 3 * 3600,
-                 props_every_s: float = 3600, lookahead_h: float = 30.0):
+    def __init__(self, db_path: Path, stop: threading.Event, *, game_every_s: float = 3600,
+                 props_every_s: float = 1800, lookahead_h: float = 30.0):
         super().__init__(daemon=True, name="prediction-refresh")
         self.db_path = db_path
         self.stop = stop

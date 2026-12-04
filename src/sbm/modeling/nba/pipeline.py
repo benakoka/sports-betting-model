@@ -59,7 +59,7 @@ class Dataset:
 
 def build_dataset(seasons: list[int] | None = None, *, with_kalshi: bool = True,
                   with_espn_odds: bool = True, cfg: Fm.FeatureConfig | None = None,
-                  kalshi_rps: float = 4.0, kalshi_prices: bool = True) -> Dataset:
+                  kalshi_rps: float = 4.0, kalshi_prices: bool = True, db_path=None) -> Dataset:
     """kalshi_prices=False still maps games to Kalshi tickers (one cheap API
     listing) but skips the ~40 min price-history download that only the
     backtest needs."""
@@ -67,7 +67,18 @@ def build_dataset(seasons: list[int] | None = None, *, with_kalshi: bool = True,
     games = D.load_games(seasons)
     upcoming = D.load_upcoming()
     pb = D.load_player_box(seasons)
-    feats = Fm.build_features(games, pb, upcoming, cfg)
+    avail = {}
+    if db_path is not None and len(upcoming):
+        from . import availability as AV
+        soon = upcoming[upcoming.tip_utc < pd.Timestamp.now(tz="UTC") + pd.Timedelta(days=3)]
+        recent = pb[pb.season == pb.season.max()].sort_values("game_id")
+        rosters = recent.groupby("athlete_id", as_index=False).last()[
+            ["athlete_id", "team_id", "athlete_display_name"]]
+        avail = AV.load_availability(db_path, soon, rosters)
+    sits = {k: a.sits for k, a in avail.items() if a.report_in or a.lineup_known}
+    feats = Fm.build_features(games, pb, upcoming, cfg, expected_sits=sits)
+    feats["avail_known"] = [
+        all((g, t) in sits for t in (h, a)) for g, h, a in zip(feats.game_id, feats.home_id, feats.away_id)]
 
     sbr = D.load_sbr_odds()
     espn = D.load_espn_odds(games[games.season >= 2026].game_id.tolist()) if with_espn_odds else None
@@ -282,6 +293,8 @@ def missing_recent_results(ds: Dataset) -> int:
 
 
 def predict_upcoming(ds: Dataset, days_ahead: float = 2, now: pd.Timestamp | None = None) -> pd.DataFrame:
+    """Games whose injury reports are in for both teams use the model that
+    knows tonight's lineup (FEATURES_TIP); the rest use last game's lineup."""
     model, features = fit_production(ds)
     up = ds.upcoming.copy()
     now = now if now is not None else pd.Timestamp.now(tz="UTC")
@@ -290,9 +303,17 @@ def predict_upcoming(ds: Dataset, days_ahead: float = 2, now: pd.Timestamp | Non
     if up.empty:
         return up
     up["p_home"] = model.predict_proba(up[features].values)[:, 1]
+    up["features"] = up[features].to_dict("records")
+    known = up.avail_known.fillna(False).astype(bool) if "avail_known" in up else pd.Series(False, up.index)
+    if known.any():
+        model_tip, feats_tip = fit_production(ds, FEATURES_TIP)
+        k = known & up[feats_tip].notna().all(axis=1)
+        up.loc[k, "p_home"] = model_tip.predict_proba(up.loc[k, feats_tip].values)[:, 1]
+        up.loc[k, "features"] = pd.Series(up.loc[k, feats_tip].to_dict("records"), index=up.index[k])
+    up["lineup_source"] = np.where(known, "injury_report", "last_game")
+    up["features"] = [dict(f, lineup_source=src) for f, src in zip(up.features, up.lineup_source)]
     up["pred_margin"] = up.rr_pred_margin
     up["pred_total"] = up.rr_pred_total
-    up["features"] = up[features].to_dict("records")
     if ds.kalshi_markets is not None and len(ds.kalshi_markets):
         km = ds.kalshi_markets[ds.kalshi_markets.game_id.notna()].copy()
         km["game_id"] = km.game_id.astype(int)

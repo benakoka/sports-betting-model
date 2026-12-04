@@ -216,19 +216,46 @@ def open_prop_markets(stats: list[str]) -> pd.DataFrame:
     return pd.concat(out, ignore_index=True) if out else pd.DataFrame()
 
 
-def upcoming_player_rows(box: pd.DataFrame, games: pd.DataFrame) -> pd.DataFrame:
+def current_rosters(box: pd.DataFrame) -> pd.DataFrame:
+    """Each team's roster as of its most recent game (players who played or
+    sat), minus anyone who has since appeared for another team."""
+    last = box.sort_values("tip_utc").groupby("team_id").game_id.last()
+    r = box[box.game_id.isin(last.values) & box.team_id.isin(last.index)]
+    r = r[r.game_id.values == last.reindex(r.team_id).values]
+    latest_team = box.sort_values("tip_utc").groupby("athlete_id").team_id.last()
+    r = r[r.team_id.values == latest_team.reindex(r.athlete_id).values]
+    return r
+
+
+def upcoming_player_rows(box: pd.DataFrame, games: pd.DataFrame, avail: dict | None = None) -> pd.DataFrame:
     """Placeholder box rows for games not played yet: each team's roster
     from its most recent game, stats unknown (NaN). Appending these to the
     box and rebuilding features gives every player his pre-game features
-    (all features are shifted, so the unknown stats are never used)."""
+    (all features are shifted, so the unknown stats are never used).
+
+    `played` / `starter` say who is expected to play / start tonight. With
+    tonight's injury report or lineup (`avail`, from availability.py) they come
+    from there; without it, a player is expected to play and start exactly as
+    he did in the team's last game."""
+    avail = avail or {}
     rows = []
-    last = box.sort_values("tip_utc").groupby("team_id").game_id.last()
+    roster = current_rosters(box)
     for g in games.itertuples():
         for team, opp, home in ((g.home_id, g.away_id, 1), (g.away_id, g.home_id, 0)):
-            if team not in last.index:
+            tr = roster[roster.team_id == team]
+            if tr.empty:
                 continue
-            roster = box[(box.game_id == last[team]) & (box.team_id == team)]
-            for r in roster.itertuples():
+            a = avail.get((int(g.game_id), int(team)))
+            for r in tr.itertuples():
+                aid = int(r.athlete_id)
+                if a is not None and a.report_in:
+                    played = aid not in a.sits
+                else:
+                    played = bool(r.played) and not (a is not None and aid in a.sits)
+                if a is not None and a.lineup_known:
+                    starter = aid in a.starters
+                else:
+                    starter = bool(r.starter) and played
                 rows.append({
                     "game_id": g.game_id, "season": g.season, "season_type": 2,
                     "game_date_time": g.tip_utc, "tip_utc": g.tip_utc,
@@ -237,7 +264,9 @@ def upcoming_player_rows(box: pd.DataFrame, games: pd.DataFrame) -> pd.DataFrame
                     "athlete_position_abbreviation": r.athlete_position_abbreviation,
                     "team_id": team, "opponent_team_id": opp,
                     "home_away": "home" if home else "away", "is_home": home,
-                    "starter": r.starter, "played": True, "upcoming": True,
+                    "starter": starter, "played": played, "upcoming": True,
+                    "avail_status": (a.statuses.get(aid) if a is not None else None),
+                    "avail_source": ("report" if a is not None and a.report_in else "last_game"),
                 })
     up = pd.DataFrame(rows)
     for c in ["minutes"] + P.BASE_STATS:
@@ -245,14 +274,25 @@ def upcoming_player_rows(box: pd.DataFrame, games: pd.DataFrame) -> pd.DataFrame
     return up
 
 
+# Live prop model: knows tonight's absences (from the injury report) and how
+# missing teammates' / opponents' production shifts to everyone else. In the
+# 2026-27 backtest this version, blended with Kalshi's price, beat Kalshi alone
+# (log loss 0.4913 vs 0.4944 at T-60 min); the version without tonight's
+# absences didn't. See docs/nba_props_report.md.
+LIVE_MATCHUP = ("pvd", "opp_miss", "tm_miss", "h2h")
+
+
 def predict_open_props(stats: list[str], *, days_ahead: float = 2.0, now: pd.Timestamp | None = None,
-                       markets: pd.DataFrame | None = None) -> pd.DataFrame:
+                       markets: pd.DataFrame | None = None, db_path=None,
+                       train_from_season: int = 2021) -> pd.DataFrame:
     """Fit on every finished player-game and price every open Kalshi prop
-    market for games in the next `days_ahead` days."""
+    market for games in the next `days_ahead` days. With `db_path`, tonight's
+    absences come from the news tracker's injury report and lineups."""
+    from . import availability as AV
     from . import data as D
 
     season = D.current_season()
-    box = P.load_box(list(range(2019, season + 1)))
+    box = P.load_box(list(range(train_from_season - 1, season + 1)))
     up_games = D.load_upcoming(season)
     now = now if now is not None else pd.Timestamp.now(tz="UTC")
     up_games = up_games[(up_games.tip_utc > now - pd.Timedelta(hours=1))
@@ -260,23 +300,30 @@ def predict_open_props(stats: list[str], *, days_ahead: float = 2.0, now: pd.Tim
     mk = open_prop_markets(stats) if markets is None else markets
     if mk.empty or up_games.empty:
         return pd.DataFrame()
-    up_rows = upcoming_player_rows(box, up_games)
+    avail = AV.load_availability(db_path, up_games, current_rosters(box)) if db_path else {}
+    up_rows = upcoming_player_rows(box, up_games, avail)
     box["upcoming"] = False
     allrows = pd.concat([box, up_rows], ignore_index=True)
     allrows["played"] = allrows.played.astype(bool)
     allrows["minutes"] = allrows.minutes.fillna(0.0)  # only feeds shifted features
     for c in P.BASE_STATS:
         allrows[c] = allrows[c].fillna(0.0)
-    feat = P.build_features(allrows)
-    hist = feat[~feat.upcoming.astype(bool)]
+    feat = P.add_matchup_features(P.build_features(allrows))
+    hist = feat[~feat.upcoming.astype(bool) & (feat.season >= train_from_season)]
     fut = feat[feat.upcoming.astype(bool)]
-    model = P.PropModel(stats).fit(hist)
+    model = P.PropModel(stats, oracle=True, matchup=LIVE_MATCHUP).fit(hist)
 
     mk = PM.attach_games(mk, [season])
     mk = mk[mk.game_id.notna()].copy()
     mk["game_id"] = mk.game_id.astype(int)
     mk = match_players(mk, fut)
     mk = mk[mk.athlete_id.notna()].copy()
+    # Players expected to sit get no price: a player who doesn't play settles
+    # at Kalshi's "fair price", so there's nothing to bet on.
+    sit = fut[~fut.played.astype(bool)]
+    sitting = set(zip(sit.game_id.astype(int), sit.athlete_id.astype(int)))
+    keep = [(g, a) not in sitting for g, a in zip(mk.game_id.astype(int), mk.athlete_id.astype(int))]
+    mk = mk[keep].copy()
     mk["athlete_id"] = mk.athlete_id.astype(fut.athlete_id.dtype)
     X = fut.set_index(["game_id", "athlete_id"])
     out = []
@@ -293,4 +340,14 @@ def predict_open_props(stats: list[str], *, days_ahead: float = 2.0, now: pd.Tim
         m["min_pred"] = model.min_model.predict(model._prep(x)[model._min_feats()].values)
         m["p_yes"] = model.prob_at_least(m.mu.values, m.threshold.values, stat)
         out.append(m)
-    return pd.concat(out, ignore_index=True) if out else pd.DataFrame()
+    if not out:
+        return pd.DataFrame()
+    res = pd.concat(out, ignore_index=True)
+    # plain-English context: who on each side is expected to sit tonight
+    sits = up_rows[~up_rows.played.astype(bool)]
+    names = sits.groupby(["game_id", "team_id"]).athlete_display_name.agg(lambda x: ", ".join(sorted(x)))
+    src = up_rows.groupby(["game_id", "team_id"]).avail_source.first()
+    key = pd.MultiIndex.from_arrays([res.game_id.astype(int), res.team_id.astype(int)])
+    res["teammates_out"] = names.reindex(key).fillna("").values
+    res["avail_source"] = src.reindex(key).values
+    return res
