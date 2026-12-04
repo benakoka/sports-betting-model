@@ -241,6 +241,65 @@ Sport-neutral parts live in `src/sbm/modeling/`: price and fee maths
 (`backtest.py`), Kalshi history (`kalshi_history.py`) and storage
 (`store.py`). A sport adds a folder like `modeling/nba/` with its data
 loaders, features and pipeline.
+## Phone dashboard
+
+`sbm dashboard` serves a read-only phone web app (standard library only) that
+you add to your home screen. It follows the phone's light or dark mode.
+
+- **Tonight**: live games with score and clock, props close to hitting, best
+  spots (only when a model has an edge after the price), latest injury news,
+  games coming up and finals.
+- **Games**: a day-by-day scoreboard (‹ › to switch days). Tap a game for its
+  page: a strip of that day's games, a big scoreboard, and tabs for Plays
+  (highlights or every play, with each player's running points), Props,
+  Odds (win chance, price chart, spread and total) and each team's box score.
+- **Players**: every prop line for the chosen day, one card per player with
+  photo, live stat vs each line and Kalshi's price; filter by stat or search.
+- **News**: injury and lineup changes. The status pill opens System (logger,
+  live feed, storage, news sources, Kalshi key reminder, bot placeholder).
+
+Data: the logger's books (game, spread, total), the live feed's tables
+(`live_games`, `live_player_stats`, `live_plays`, `live_prop_progress`), the
+news watcher's `news_events`, and optional `model_predictions` /
+`prop_predictions`. Prop prices are polled from Kalshi's public `/markets`
+endpoint by the dashboard itself (about one call a second, games that haven't
+finished only). Team logos and player headshots come from the live feed's
+Kalshi asset URLs (ESPN as fallback), cached under `data/img`.
+
+### Private access with Tailscale
+
+The dashboard listens on `127.0.0.1:8080` only. Tailscale publishes it over
+HTTPS to your own devices, so nothing new is opened to the internet and the
+public firewall stays SSH-only. Requests from outside localhost or Tailscale
+addresses are refused as a second guard.
+
+1. On your phone, install the **Tailscale** app and sign in (Google or Apple is fine).
+2. On the server, after installing the new code with `setup_server.sh`, run
+   `bash /opt/sports-betting-model/deploy/setup_dashboard.sh`. Open the login
+   link it prints and sign in with the same account. If it prints a second
+   link to enable HTTPS certificates, open that too and re-run the script.
+3. It prints an address like `https://sbm-1.<your-tailnet>.ts.net`. Open it in
+   Safari on your phone with Tailscale on, tap Share, then **Add to Home Screen**.
+
+### PIN lock and public access (no VPN on the phone)
+
+Every page and API call needs a 6-digit PIN (keypad screen, like the iPhone
+lock screen). A correct PIN keeps that phone signed in for 90 days; "Lock app"
+in the System sheet signs it out. Five wrong tries lock the PIN for 15
+minutes, doubling on each further lockout (max one day). The PIN is stored as
+a salted hash in `data/dashboard_auth.json`; delete that file to reset it.
+
+1. Deploy, then open the link on your phone **while it is still Tailscale-only**
+   and create the PIN. Creating a PIN is refused for requests that arrive
+   through Funnel, so nobody else can claim it first.
+2. Then make the link public: `tailscale serve reset && tailscale funnel --bg 8080`.
+   If it prints a link to allow Funnel for your tailnet, open it and re-run.
+   The address stays the same, the firewall stays SSH-only (Funnel traffic
+   arrives through Tailscale), and the phone no longer needs the VPN.
+3. To go back to private: `tailscale funnel reset && tailscale serve --bg 8080`.
+
+Optional `.env`: `SBM_KALSHI_KEY_EXPIRES=2026-12-11T03:22:00Z` shows a
+reminder two days before Kalshi's location check on the API key lapses.
 ## News watcher
 
 `sbm news run` (systemd unit `sbm-news`) runs next to the logger and records

@@ -6,6 +6,7 @@
   sbm model backtest [--out DIR]  NBA walk-forward backtest + Markdown report
   sbm model predict [--days N]    NBA win probabilities for upcoming games,
                                   written to the logger database
+  sbm dashboard [--host --port]  serve the phone dashboard (read-only)
   sbm news run [--duration S]    start the news watcher (injury report, lineups, ESPN, Bluesky)
   sbm news status                news sources' health and row counts
   sbm news recent [-n N]         latest news events
@@ -238,6 +239,9 @@ def main(argv: list[str] | None = None) -> int:
     ppr.add_argument("--stats", default="points,rebounds,assists,threes,pra")
     ppr.add_argument("--days", type=float, default=2.0)
     ppr.add_argument("--no-store", action="store_true", help="print only")
+    dash = sub.add_parser("dashboard", help="serve the phone dashboard")
+    dash.add_argument("--host", default=None, help="default SBM_DASH_HOST or 127.0.0.1")
+    dash.add_argument("--port", type=int, default=None, help="default SBM_DASH_PORT or 8080")
     news = sub.add_parser("news", help="news watcher")
     nsub = news.add_subparsers(dest="news_cmd", required=True)
     nrun = nsub.add_parser("run", help="start the news watcher")
@@ -284,6 +288,17 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "model":
         from .modeling.nba.cli import run_model_command
         return run_model_command(args, settings)
+    elif args.cmd == "dashboard":
+        from .dashboard import data as dash_data
+        from .dashboard.server import serve
+
+        serve(
+            settings.db_path,
+            host=args.host or os.environ.get("SBM_DASH_HOST", "127.0.0.1"),
+            port=args.port or int(os.environ.get("SBM_DASH_PORT", "8080")),
+            sport=settings.sports[0],
+            kalshi_key_expires_ms=dash_data.env_ms("SBM_KALSHI_KEY_EXPIRES"),
+        )
     elif args.cmd == "news":
         if args.news_cmd == "run":
             asyncio.run(_news_run(settings, args.duration))
