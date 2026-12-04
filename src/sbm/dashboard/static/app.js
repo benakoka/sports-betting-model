@@ -209,8 +209,9 @@ function openBet(b) {
     <div class="amt"><b class="num ${tone(pnl)}">${pnl == null ? usd(b.cost) : susd(pnl)}</b><small>to win ${usd(b.to_win)}</small></div></button>`;
 }
 function doneBet(b) {
-  const won = (b.pnl || 0) > 0, push = !b.pnl;
-  const tag = b.status === "closed" ? `<span class="st">Sold</span>` : push ? `<span class="st">Push</span>` : won ? `<span class="st good">Won</span>` : `<span class="st bad">Lost</span>`;
+  // Kalshi's result decides Won/Lost (settle_value is what our side paid per contract).
+  const sv = b.settle_value, won = sv != null ? sv >= 1 : (b.pnl || 0) > 0, lost = sv != null ? sv <= 0 : (b.pnl || 0) < 0;
+  const tag = b.status === "closed" ? `<span class="st">Sold</span>` : won ? `<span class="st good">Won</span>` : lost ? `<span class="st bad">Lost</span>` : sv != null ? `<span class="st">Paid ${cents(sv)}</span>` : `<span class="st">Push</span>`;
   return `<div class="bet">${betPic(b, 40)}<div class="what"><div class="t">${esc(b.title)} ${tag}</div>
       <div class="d">${esc((b.side || "yes").toUpperCase())} · ${b.count} at ${cents(b.avg_price)} · ${b.closed_ms ? ago(b.closed_ms) : ""}</div></div>
     <div class="amt"><b class="num ${tone(b.pnl)}">${susd(b.pnl)}</b></div></div>`;
@@ -270,7 +271,13 @@ function viewBets(d) {
     ${pp.log.length > 8 ? `<div class="toggle"><button id="moreLog">${S.allLog ? "Show less" : "Show more"}</button></div>` : ""}</div>`;
   const SL = { game_model: "Game winner model", prop_model: "Player prop model", inprop_model: "In-game prop model" };
   const nice = (v) => typeof v === "number" && v < 1 && v > 0 ? Math.round(v * 1000) / 10 + "%" : Array.isArray(v) ? v.map((x) => SL[x] || x).join(", ") : typeof v === "object" && v ? JSON.stringify(v) : String(v);
-  const rules = a.settings && typeof a.settings === "object" ? Object.entries(a.settings).map(([k, v]) => `<div class="row small"><span class="mut">${esc(k.replace(/_pct$/, "").replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()))}</span><span style="text-align:right">${esc(nice(v))}</span></div>`).join("") : "";
+  // Plain-English names for the engine's settings; anything new falls back to its key.
+  const RL = { kelly_fraction: "Bet size (share of Kelly)", max_bet_frac: "Most on one bet", max_game_frac: "Most on one game",
+    max_open_frac: "Most in play at once", daily_loss_limit: "Stop for the day after losing", daily_loss_pct: "Stop for the day after losing",
+    min_edge: "Smallest edge it bets", max_edge: "Edges above this are ignored as bad data", min_price: "Cheapest price it buys",
+    max_price: "Priciest price it buys", shrink: "Weight on model vs Kalshi", strategies: "Bets on", bet_window: "When it bets",
+    order_types: "How orders fill", fees: "Fees" };
+  const rules = a.settings && typeof a.settings === "object" ? Object.entries(a.settings).map(([k, v]) => `<div class="row small"><span class="mut">${esc(RL[k] || k.replace(/_pct$/, "").replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()))}</span><span style="text-align:right">${esc(/price/.test(k) && typeof v === "number" ? cents(v) : nice(v))}</span></div>`).join("") : "";
   h += `<h2>Account</h2><div class="box">${rules}<div class="row small"><span class="mut">Started with</span><span>${usd(a.start_cash)}</span></div>
     <div class="row" style="margin-top:14px"><span class="small mut">Start over with a fresh $100. History is kept.</span><button class="btn sm danger" id="resetBtn" ${pend ? "disabled" : ""}>${S.confirmReset ? "Tap again to reset" : "Reset"}</button></div></div>`;
   return h;

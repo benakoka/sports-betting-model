@@ -140,8 +140,8 @@ def view(con: sqlite3.Connection, data_dir: Path, games: list[dict] | None = Non
     if equity and acct.get("updated_ms") and equity[-1][0] >= (acct["updated_ms"] - 5 * 60_000):
         eq = equity[-1][1]
     start = acct.get("start_cash") or 0
-    wins = sum(1 for p in done if (p.get("pnl") or 0) > 0)
-    losses = sum(1 for p in done if (p.get("pnl") or 0) < 0)
+    wins = sum(1 for p in done if _won(p))
+    losses = sum(1 for p in done if _lost(p))
     staked = sum((p.get("avg_price") or 0) * (p.get("count") or 0) for p in done)
     realized = acct.get("realized_pnl")
     if realized is None:
@@ -193,6 +193,18 @@ def alerts(v: dict, now: int) -> list[dict]:
     return []
 
 
+def _won(p: dict) -> bool:
+    """Kalshi's result decides (settle_value: what our side paid per contract);
+    a bet sold early counts by its profit."""
+    sv = p.get("settle_value")
+    return sv >= 1 if sv is not None and p.get("status") == "settled" else (p.get("pnl") or 0) > 0
+
+
+def _lost(p: dict) -> bool:
+    sv = p.get("settle_value")
+    return sv <= 0 if sv is not None and p.get("status") == "settled" else (p.get("pnl") or 0) < 0
+
+
 def _by_strategy(done: list[dict]) -> list[dict]:
     out: dict[str, dict] = {}
     for p in done:
@@ -201,7 +213,7 @@ def _by_strategy(done: list[dict]) -> list[dict]:
                                                             "bets": 0, "pnl": 0.0, "wins": 0})
         s["bets"] += 1
         s["pnl"] = round(s["pnl"] + (p.get("pnl") or 0), 2)
-        s["wins"] += 1 if (p.get("pnl") or 0) > 0 else 0
+        s["wins"] += 1 if _won(p) else 0
     return sorted(out.values(), key=lambda s: -s["bets"])
 
 
