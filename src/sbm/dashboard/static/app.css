@@ -108,3 +108,7 @@ details > summary::-webkit-details-marker { display: none; }
 .tabs button.active { color: var(--text); }
 .tabs button.active .ico { color: var(--good); }
 .badge { position: absolute; top: 0; right: calc(50% - 22px); min-width: 16px; height: 16px; border-radius: 8px; background: var(--bad); color: #fff; font-size: 10px; line-height: 16px; padding: 0 4px; }
+.who { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.logo { width: 22px; height: 22px; object-fit: contain; flex: none; }
+.title .logo { width: 28px; height: 28px; }
+.headshot { width: 36px; height: 36px; border-radius: 50%; object-fit: cover; background: var(--card2); flex: none; }

@@ -21,6 +21,9 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import quote
+
+from .teams import team_from_ticker, team_info, teams_from_game_key
 
 CORE_KINDS = ("game", "spread", "total")
 ROW_TABLES = ("markets", "book_snapshots", "book_deltas", "trades", "top_of_book", "lifecycle")
@@ -323,6 +326,8 @@ def games(con: sqlite3.Connection, sport: str = "nba") -> list[dict]:
                                      "game": [], "spread": [], "total": []})
         m = {k: r[k] for k in ("ticker", "title", "yes_sub_title", "strike", "status", "result")}
         m["quote"] = latest_quote(con, r["venue"], r["ticker"])
+        if r["market_kind"] == "game":
+            m["team"] = team_from_ticker(r["ticker"])
         g[r["market_kind"]].append(m)
         if r["market_kind"] == "game":
             g["when_ms"] = r["when_ms"]
@@ -333,6 +338,7 @@ def games(con: sqlite3.Connection, sport: str = "nba") -> list[dict]:
         _order_teams(key, g["game"])
         names = [m["yes_sub_title"] for m in g["game"] if m["yes_sub_title"]]
         g["title"] = " at ".join(names) if len(names) == 2 else key
+        g["away"], g["home"] = teams_from_game_key(key)
         g["spread_line"] = _closest_to_even(g["spread"])
         g["total_line"] = _closest_to_even(g["total"])
         p = preds.get(key)
@@ -385,7 +391,10 @@ def props(con: sqlite3.Connection, sport: str = "nba") -> list[dict]:
         if r["market_kind"] in CORE_KINDS:
             continue
         key = game_key(r["event_ticker"])
-        g = by_game.setdefault(key, {"key": key, "when_ms": r["when_ms"], "markets": []})
+        if key not in by_game:
+            away, home = teams_from_game_key(key)
+            by_game[key] = {"key": key, "when_ms": r["when_ms"], "away": away, "home": home, "markets": []}
+        g = by_game[key]
         m = {k: r[k] for k in ("ticker", "market_kind", "title", "yes_sub_title", "strike", "status")}
         m["quote"] = latest_quote(con, r["venue"], r["ticker"])
         p = preds.get(r["ticker"])
@@ -395,6 +404,11 @@ def props(con: sqlite3.Connection, sport: str = "nba") -> list[dict]:
             p["yes_edge_at_ask"] = p_yes - ask if p_yes is not None and ask is not None else None
             p["no_edge_at_ask"] = (1 - p_yes) - (1 - bid) if p_yes is not None and bid is not None else None
         m["prediction"] = p
+        m["team"] = team_info((p or {}).get("team"))
+        pid = (p or {}).get("player_id")
+        if pid is not None and str(pid).isdigit():
+            initials = "".join(w[0] for w in str(p.get("player") or "").split()[:2])
+            m["player_photo"] = f"/img/player/{pid}.png?i={quote(initials)}"
         g["markets"].append(m)
     out = sorted(by_game.values(), key=lambda g: (g["when_ms"] or 0, g["key"]))
     return out

@@ -159,3 +159,35 @@ def test_http_server(db):
             assert e.value.code == 404
     finally:
         httpd.shutdown()
+
+
+def test_image_cache_and_fallbacks(tmp_path):
+    from sbm.dashboard.teams import ImageCache, team_from_ticker
+
+    calls = []
+
+    def fake_fetch(url):
+        calls.append(url)
+        if "teamlogos" in url:
+            return b"\x89PNG fake"
+        raise OSError("blocked")
+
+    cache = ImageCache(tmp_path, fetch=fake_fetch)
+    assert cache.team_logo("GSW") == (b"\x89PNG fake", "image/png")
+    assert calls[-1].endswith("/nba/500/gs.png")
+    cache.team_logo("GSW")
+    assert len(calls) == 1  # served from disk
+    body, ctype = cache.player_headshot("1966", "LJ")
+    assert ctype == "image/svg+xml" and b"LJ" in body
+    cache.player_headshot("1966", "LJ")
+    assert len(calls) == 2  # failure remembered, no refetch
+    body, ctype = cache.player_headshot("../../etc", "<x>")
+    assert ctype == "image/svg+xml" and b"<x>" not in body and len(calls) == 2
+    assert cache.team_logo("ZZZ")[1] == "image/svg+xml"
+    assert team_from_ticker("KXNBAGAME-26DEC04LALBOS-LAL")["name"] == "Lakers"
+
+
+def test_games_carry_teams(db):
+    g = data.games(data.connect_ro(db))[0]
+    assert g["away"]["code"] == "LAL" and g["home"]["code"] == "BOS"
+    assert g["game"][0]["team"]["logo"] == "/img/team/LAL.png"

@@ -8,6 +8,8 @@
   GET /api/news         latest news events
   GET /api/history?ticker=...&hours=24   price history for one market
   GET /api/bot          trading state (placeholder until the bot exists)
+  GET /img/team/<KALSHI_CODE>.png     team logo (cached from ESPN, monogram fallback)
+  GET /img/player/<ESPN_ID>.png?i=AB  player headshot (cached, initials fallback)
 
 Binds to 127.0.0.1 by default. `tailscale serve` publishes it over HTTPS to
 the tailnet only. As a second guard, requests from anything other than
@@ -27,6 +29,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from . import data
+from .teams import ImageCache
 
 log = logging.getLogger(__name__)
 STATIC = Path(__file__).parent / "static"
@@ -56,6 +59,7 @@ class App:
         self.sport = sport
         self.kalshi_key_expires_ms = kalshi_key_expires_ms
         self.growth = data.GrowthTracker(self.db_path)
+        self.images = ImageCache(self.db_path.parent / "img")
         if sample_growth:
             self.growth.start()
 
@@ -113,11 +117,29 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
         def _json(self, code: int, obj: object) -> None:
             self._send(code, json.dumps(obj, default=str).encode(), "application/json")
 
+        def _image(self, url) -> None:
+            parts = url.path.split("/")  # ['', 'img', kind, name]
+            name = parts[3].rsplit(".", 1)[0] if len(parts) == 4 else ""
+            if len(parts) == 4 and parts[2] == "team":
+                body, ctype = app.images.team_logo(name)
+            elif len(parts) == 4 and parts[2] == "player":
+                initials = (parse_qs(url.query).get("i") or [""])[0]
+                body, ctype = app.images.player_headshot(name, initials)
+            else:
+                self._send(404, b"not found", "text/plain")
+                return
+            # Real images are immutable; fallbacks are retried after a while.
+            cache = "max-age=604800" if ctype == "image/png" else "max-age=3600"
+            self._send(200, body, ctype, cache)
+
         def do_GET(self) -> None:  # noqa: N802
             if not client_allowed(self.client_address[0]):
                 self._send(403, b"forbidden", "text/plain")
                 return
             url = urlparse(self.path)
+            if url.path.startswith("/img/"):
+                self._image(url)
+                return
             if url.path.startswith("/api/"):
                 try:
                     self._json(200, app.route(url.path, parse_qs(url.query)))

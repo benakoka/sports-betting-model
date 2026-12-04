@@ -45,6 +45,7 @@ function isLive(g) {
   const now = Date.now();
   return g.when_ms && now >= g.when_ms - 3 * 3600e3 && now <= g.when_ms + 30 * 60e3;
 }
+const logo = (t, size = 22) => t ? `<img class="logo" src="${esc(t.logo)}" alt="" width="${size}" height="${size}" loading="lazy">` : "";
 const numFmt = (n) => (n == null ? "–" : Number(n).toLocaleString());
 
 // ---------- data ----------
@@ -137,7 +138,7 @@ function viewGames(d) {
       let model = "–", edge = null;
       if (p && m.ticker === homeT) { model = pct(p.p_home); edge = p.home_edge_at_ask; }
       if (p && m.ticker === awayT) { model = pct(1 - p.p_home); edge = p.away_edge_at_ask; }
-      return `<tr><td>${esc(m.yes_sub_title || m.ticker)}</td>${quoteCells(m.quote)}<td>${model}</td><td class="${edgeCls(edge)}">${signed(edge)}</td></tr>`;
+      return `<tr><td><span class="who">${logo(m.team)}${esc(m.team ? m.team.name : (m.yes_sub_title || m.ticker))}</span></td>${quoteCells(m.quote)}<td>${model}</td><td class="${edgeCls(edge)}">${signed(edge)}</td></tr>`;
     }).join("");
     const sl = g.spread_line, tl = g.total_line;
     const lines = [
@@ -154,7 +155,7 @@ function viewGames(d) {
     const sparkLabel = (g.game.find((m) => m.ticker === sparkTicker) || {}).yes_sub_title || "";
     return `
       <div class="card game">
-        <div class="head"><span class="title">${esc(g.title)}</span>
+        <div class="head"><span class="title who">${g.away && g.home ? `${logo(g.away, 28)}${esc(g.away.name)} <span class="muted">at</span> ${logo(g.home, 28)}${esc(g.home.name)}` : esc(g.title)}</span>
           ${isLive(g) ? `<span class="pill live">LIVE</span>` : `<span class="muted small">${when(g.when_ms)}</span>`}</div>
         <table>
           <tr><th>Moneyline</th><th>Bid</th><th>Ask</th><th>Model</th><th>Edge</th></tr>
@@ -206,7 +207,8 @@ function viewProps(d) {
     const line = p.line ?? m.strike;
     const best = Math.max(p.yes_edge_at_ask ?? -9, p.no_edge_at_ask ?? -9);
     const side = p.p_yes == null ? "" : (p.yes_edge_at_ask ?? -9) >= (p.no_edge_at_ask ?? -9) ? "Yes" : "No";
-    return `<tr><td><div>${esc(name)}</div><div class="small muted">${esc(stat)}${line != null ? " " + esc(line) : ""}${p.pred_mean != null ? ` · proj ${Number(p.pred_mean).toFixed(1)}` : ""}</div></td>
+    const pic = m.player_photo ? `<img class="headshot" src="${esc(m.player_photo)}" alt="" loading="lazy">` : logo(m.team || null, 32);
+    return `<tr><td><div class="who">${pic}<div><div>${esc(name)}</div><div class="small muted">${esc(stat)}${line != null ? " " + esc(line) : ""}${p.pred_mean != null ? ` · proj ${Number(p.pred_mean).toFixed(1)}` : ""}</div></div></div></td>
       ${quoteCells(m.quote)}<td>${pct(p.p_yes)}</td><td class="${edgeCls(best > -9 ? best : null)}">${best > -9 ? side + " " + signed(best) : "–"}</td></tr>`;
   }).join("");
   return `
