@@ -49,7 +49,8 @@ h2 .count { font-size: 13px; color: var(--mut); font-weight: 500; }
 .live { background: var(--live); color: #fff; font-weight: 700; font-size: 12px; padding: 3px 8px; border-radius: 6px; letter-spacing: .04em; }
 .final { background: var(--card2); color: var(--ink); font-weight: 700; font-size: 12px; padding: 3px 8px; border-radius: 6px; letter-spacing: .04em; }
 .team { display: flex; align-items: center; gap: 12px; padding: 10px 16px; }
-.team .nm { flex: 1; font-size: 22px; line-height: 1.1; }
+.team .nm { flex: 1; min-width: 0; font-size: 22px; line-height: 1.1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.team .nm small { overflow: hidden; text-overflow: ellipsis; }
 .team .nm small { display: block; font: 500 13px system-ui, sans-serif; color: var(--mut); }
 .team .big { font-size: 32px; text-align: right; line-height: 1; }
 .team .big small { display: block; font: 500 12px system-ui, sans-serif; color: var(--mut); margin-top: 2px; }
@@ -149,6 +150,7 @@ nav button.on { color: var(--ink); } nav button.on svg { color: var(--good); }
 .strip .live-s { color: var(--live); }
 .strip .sc { display: flex; align-items: center; justify-content: center; gap: 6px; font-weight: 700; font-size: 15px; font-variant-numeric: tabular-nums; }
 .board { display: grid; grid-template-columns: auto 1fr auto 1fr auto; align-items: center; gap: 8px; padding: 10px 0 14px; border-bottom: 1px solid var(--line); }
+.board > div { min-width: 0; }
 .board .pts { font-size: 48px; line-height: 1; text-align: center; }
 .board .pts.lost { color: var(--mut); }
 .board .pts.pct { font-size: 34px; }
@@ -179,7 +181,7 @@ nav button.on { color: var(--ink); } nav button.on svg { color: var(--good); }
 .dnp { opacity: .5; }
 .chips button { flex: none; }
 .statgrid .v.frac { font-size: 16px; padding-bottom: 2px; }
-@media (max-width: 380px) { .statgrid .v { font-size: 19px; } }
+@media (max-width: 380px) { .statgrid .v { font-size: 19px; } .team .nm { font-size: 19px; } .team .big { font-size: 28px; } .team { gap: 10px; } .board { gap: 4px; } .board .pts { font-size: 38px; } .board .pts.pct { font-size: 28px; } .board .mid b { font-size: 15px; } .board .tn { font-size: 13px; } }
 
 body.noscroll { overflow: hidden; }
 .toggle { text-align: center; margin: 6px 0 10px; }

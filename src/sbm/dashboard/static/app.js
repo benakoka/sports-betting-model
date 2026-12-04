@@ -500,15 +500,22 @@ function render() {
   if (S.sheet) renderSheet();
 }
 
-let timer = null;
+let timer = null, loading = false;
 async function load() {
   clearTimeout(timer);
+  if (loading) return;  // the running load reschedules itself
+  loading = true;
+  // A dead mobile connection can hang a fetch for minutes; give up after 15 s.
+  const ac = typeof AbortController === "function" ? new AbortController() : null;
+  const kill = ac && setTimeout(() => ac.abort(), 15000);
   try {
-    const r = await fetch("/api/app", { cache: "no-store" });
+    const r = await fetch("/api/app", { cache: "no-store", signal: ac && ac.signal });
     if (r.status === 401) { location.replace("/"); return; }
-    if (!r.ok) throw new Error("HTTP " + r.status);
+    if (!r.ok) throw new Error(r.status >= 500 ? "server error " + r.status : "HTTP " + r.status);
     S.d = await r.json(); S.at = Date.now(); S.err = null;
-  } catch (e) { S.err = String(e.message || e); }
+  } catch (e) {
+    S.err = e.name === "AbortError" ? "timed out" : /fetch|load failed|network/i.test(String(e.message)) ? "no connection" : String(e.message || e);
+  } finally { clearTimeout(kill); loading = false; }
   render();
   if (S.sheet === "game" && S.openGame) { const og = S.d && S.d.games.find((x) => x.key === S.openGame); if (og && og.state === "live") loadDetail(S.openGame); }
   const live = S.d && S.d.games.some((g) => g.state === "live");
