@@ -1,0 +1,296 @@
+"""Glue for the player prop model: Kalshi markets -> players -> features ->
+walk-forward probabilities -> comparison with Kalshi prices and betting
+simulations.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+
+import numpy as np
+import pandas as pd
+
+from .. import metrics as M
+from ..odds import kalshi_fee, logit
+from . import prop_markets as PM
+from . import props as P
+
+log = logging.getLogger(__name__)
+
+
+def match_players(mk: pd.DataFrame, feat: pd.DataFrame) -> pd.DataFrame:
+    """Add athlete_id to each market by (game, team, name); fall back to
+    (game, team, jersey) from the ticker's player code ('WASADAVIS23')."""
+    f = feat[["game_id", "team_id", "athlete_id", "athlete_display_name", "athlete_jersey"]].copy()
+    f["nn"] = f.athlete_display_name.map(PM.norm_name)
+    f["last"] = f.nn.str.split().str[-1]
+    f["jersey"] = f.athlete_jersey.astype(str).str.extract(r"(\d+)")[0]
+    by_name = {(r.game_id, r.team_id, r.nn): r.athlete_id for r in f.itertuples()}
+    by_jersey = {(r.game_id, r.team_id, r.jersey): r.athlete_id for r in f.itertuples() if r.jersey}
+    by_last = {}
+    for r in f.itertuples():
+        by_last.setdefault((r.game_id, r.team_id, r.last), []).append(r.athlete_id)
+
+    out = mk.copy()
+    nn = out.player_name.map(PM.norm_name)
+    jersey = out.player_code.str.extract(r"(\d+)$")[0]
+    ids = []
+    for gid, tid, n, j in zip(out.game_id, out.team_id, nn, jersey):
+        a = by_name.get((gid, tid, n))
+        if a is None and isinstance(j, str):
+            a = by_jersey.get((gid, tid, j))
+        if a is None and isinstance(n, str) and n:
+            c = by_last.get((gid, tid, n.split()[-1]), [])
+            a = c[0] if len(c) == 1 else None
+        ids.append(a)
+    out["athlete_id"] = ids
+    return out
+
+
+def build_eval_rows(stats: list[str], seasons=(2026, 2027)) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Returns (feat, rows). rows = one per Kalshi prop market whose player
+    played, with outcome y (1 = YES won) and the realised stat."""
+    box = P.load_box(list(range(2019, max(seasons) + 1)))
+    feat = P.build_features(box)
+    mk = PM.load_prop_markets(stats)
+    mk = PM.attach_games(mk, list(seasons))
+    mk = mk[mk.game_id.notna()].copy()
+    mk["game_id"] = mk.game_id.astype(int)
+    mk = match_players(mk, feat)
+    n0 = len(mk)
+    mk = mk[mk.athlete_id.notna()].copy()
+    log.info("matched %d of %d prop markets to a player", len(mk), n0)
+    mk["athlete_id"] = mk.athlete_id.astype(feat.athlete_id.dtype)
+    cols = ["game_id", "athlete_id", "season", "played", "minutes"] + list(
+        {c for s in stats for c in P.STAT_COLS[s]})
+    mk = mk.merge(feat[cols], on=["game_id", "athlete_id"], how="left")
+    mk["actual"] = np.nan
+    for s in stats:
+        sel = mk.stat == s
+        mk.loc[sel, "actual"] = P.stat_value(mk[sel], s)
+    mk["y"] = mk.result.map({"yes": 1, "no": 0})
+    # Settled at a "fair price" (player never entered) or not settled: drop.
+    fair = mk.settlement_value.notna() & ~mk.settlement_value.isin([0.0, 1.0])
+    mk = mk[mk.y.notna() & ~fair & (mk.played == True)].copy()  # noqa: E712
+    mk["y"] = mk.y.astype(int)
+    mk["box_agrees"] = (mk.actual >= mk.threshold).astype(int) == mk.y
+    return feat, mk.reset_index(drop=True)
+
+
+# ------------------------------------------------------------ evaluation
+
+def attach_prices(rows: pd.DataFrame, candles: pd.DataFrame, minutes_before: float,
+                  max_stale_min: float = 180) -> pd.DataFrame:
+    ref = rows.drop_duplicates("ticker").set_index("ticker").tip_utc
+    px = PM.price_at(candles, ref, minutes_before)
+    tag = f"t{int(minutes_before)}"
+    px = px[px.staleness_min <= max_stale_min]
+    px = px.rename(columns={"yes_bid": f"bid_{tag}", "yes_ask": f"ask_{tag}",
+                            "staleness_min": f"stale_{tag}"})
+    out = rows.merge(px.astype(float), left_on="ticker", right_index=True, how="left")
+    bid, ask = out[f"bid_{tag}"], out[f"ask_{tag}"]
+    good = (bid > 0) & (ask < 1) & (ask > bid)
+    out[f"mid_{tag}"] = ((bid + ask) / 2).where(good)
+    return out
+
+
+def taker_bets(df: pd.DataFrame, p_col: str, tag: str, *, min_edge: float = 0.0,
+               min_price: float = 0.05, max_price: float = 0.95,
+               contracts: float = 100.0) -> pd.DataFrame:
+    """Buy YES at the ask or NO at 1 - bid when the model's EV per $ after
+    the taker fee clears min_edge. Props are not on Kalshi's maker-fee list,
+    so the taker fee is the only cost. Held to settlement."""
+    rows = []
+    d = df[[p_col, f"bid_{tag}", f"ask_{tag}", "y", "stat", "ticker", "season", "tip_utc"]].dropna()
+    for r in d.itertuples(index=False):
+        p, bid, ask, y = getattr(r, p_col), getattr(r, f"bid_{tag}"), getattr(r, f"ask_{tag}"), r.y
+        best = None
+        for side, ps, price in (("yes", p, ask), ("no", 1 - p, 1 - bid)):
+            if not (min_price <= price <= max_price):
+                continue
+            fee = kalshi_fee(price, contracts) / contracts
+            ev = (ps - price - fee) / (price + fee)
+            if best is None or ev > best[1]:
+                best = (side, ev, ps, price, fee)
+        if best is None or best[1] < min_edge:
+            continue
+        side, ev, ps, price, fee = best
+        won = y == 1 if side == "yes" else y == 0
+        cost = price + fee
+        rows.append({"ticker": r.ticker, "stat": r.stat, "season": r.season, "tip_utc": r.tip_utc,
+                     "side": side, "p": ps, "price": price, "fee": fee, "ev": ev, "won": int(won),
+                     "profit": (float(won) - cost) / cost})
+    return pd.DataFrame(rows)
+
+
+def maker_bets(df: pd.DataFrame, candles: pd.DataFrame, p_col: str, tag: str, minutes_before: float,
+               *, min_edge: float = 0.02, min_price: float = 0.05,
+               max_price: float = 0.95) -> pd.DataFrame:
+    """Join the best bid on the side the
+    model likes (YES bid, or NO bid = 1 - YES ask), from `minutes_before`
+    until tip, no fee (props have no maker fee). Filled only if a later
+    1-minute candle traded *through* our price (strict: price_low < our YES
+    bid, or price_high > YES ask for a NO bid). Queue position is ignored,
+    so 'strict' is the honest version."""
+    c = candles[candles.period_min == 1][["ticker", "ts", "price_low", "price_high"]].dropna()
+    c = c.merge(df[["ticker", "tip_utc"]].drop_duplicates("ticker"), on="ticker")
+    tip = c.tip_utc.map(lambda t: int(pd.Timestamp(t).timestamp()))
+    c = c[(c.ts > tip - minutes_before * 60) & (c.ts <= tip)]
+    lo = c.groupby("ticker").price_low.min()
+    hi = c.groupby("ticker").price_high.max()
+    rows = []
+    d = df[[p_col, f"bid_{tag}", f"ask_{tag}", "y", "stat", "ticker", "season", "tip_utc"]].dropna()
+    for r in d.itertuples(index=False):
+        p, bid, ask = getattr(r, p_col), getattr(r, f"bid_{tag}"), getattr(r, f"ask_{tag}")
+        opts = []
+        if min_price <= bid <= max_price:
+            opts.append(("yes", p, bid, lo.get(r.ticker, np.nan) < bid))
+        if min_price <= 1 - ask <= max_price:
+            opts.append(("no", 1 - p, 1 - ask, hi.get(r.ticker, np.nan) > ask))
+        best = max(opts, key=lambda o: (o[1] - o[2]) / o[2], default=None)
+        if best is None:
+            continue
+        side, ps, price, filled = best
+        ev = (ps - price) / price
+        if ev < min_edge or not filled:
+            continue
+        won = r.y == 1 if side == "yes" else r.y == 0
+        rows.append({"ticker": r.ticker, "stat": r.stat, "season": r.season, "tip_utc": r.tip_utc,
+                     "side": side, "p": ps, "price": price, "fee": 0.0, "ev": ev, "won": int(won),
+                     "profit": (float(won) - price) / price})
+    return pd.DataFrame(rows)
+
+
+def summarize(b: pd.DataFrame) -> dict:
+    if b is None or b.empty:
+        return {"bets": 0}
+    roi, lo, hi = M.bootstrap_mean_ci(b.profit.values)
+    return {"bets": int(len(b)), "roi": roi, "roi_lo": lo, "roi_hi": hi,
+            "win_rate": float(b.won.mean()), "avg_price": float(b.price.mean()),
+            "avg_ev_claimed": float(b.ev.mean())}
+
+
+def calibration(y, p, edges=(0, .05, .15, .3, .45, .55, .7, .85, .95, 1)) -> pd.DataFrame:
+    d = pd.DataFrame({"y": y, "p": p}).dropna()
+    d["bucket"] = pd.cut(d.p, list(edges))
+    return d.groupby("bucket", observed=True).agg(n=("y", "size"), avg_price=("p", "mean"),
+                                                   won=("y", "mean")).reset_index()
+
+
+# -------------------------------------------------------------- live predict
+
+def open_prop_markets(stats: list[str]) -> pd.DataFrame:
+    """Currently open Kalshi prop markets (public endpoint, no key)."""
+    from ..kalshi_history import _Api
+
+    api = _Api(rps=4.0)
+    rows = []
+    for stat in stats:
+        series = PM.PROP_STATS[stat][0]
+        cursor = None
+        while True:
+            params = {"series_ticker": series, "status": "open", "limit": 1000}
+            if cursor:
+                params["cursor"] = cursor
+            d = api.get("markets", params) or {}
+            ms = d.get("markets", [])
+            for m in ms:
+                m["source"] = "live"
+            rows += ms
+            cursor = d.get("cursor")
+            if not cursor or not ms:
+                break
+    if not rows:
+        return pd.DataFrame()
+    raw = pd.DataFrame(rows)
+    for col in ("open_time", "close_time"):
+        raw[col] = pd.to_datetime(raw[col], utc=True, format="ISO8601", errors="coerce")
+    out = []
+    for stat in stats:
+        series = PM.PROP_STATS[stat][0]
+        sub = raw[raw.ticker.str.startswith(series + "-")].copy()
+        if len(sub):
+            sub["series_ticker"] = series
+            out.append(PM._tidy_markets(sub, stat))
+    return pd.concat(out, ignore_index=True) if out else pd.DataFrame()
+
+
+def upcoming_player_rows(box: pd.DataFrame, games: pd.DataFrame) -> pd.DataFrame:
+    """Placeholder box rows for games not played yet: each team's roster
+    from its most recent game, stats unknown (NaN). Appending these to the
+    box and rebuilding features gives every player his pre-game features
+    (all features are shifted, so the unknown stats are never used)."""
+    rows = []
+    last = box.sort_values("tip_utc").groupby("team_id").game_id.last()
+    for g in games.itertuples():
+        for team, opp, home in ((g.home_id, g.away_id, 1), (g.away_id, g.home_id, 0)):
+            if team not in last.index:
+                continue
+            roster = box[(box.game_id == last[team]) & (box.team_id == team)]
+            for r in roster.itertuples():
+                rows.append({
+                    "game_id": g.game_id, "season": g.season, "season_type": 2,
+                    "game_date_time": g.tip_utc, "tip_utc": g.tip_utc,
+                    "athlete_id": r.athlete_id, "athlete_display_name": r.athlete_display_name,
+                    "athlete_jersey": r.athlete_jersey,
+                    "athlete_position_abbreviation": r.athlete_position_abbreviation,
+                    "team_id": team, "opponent_team_id": opp,
+                    "home_away": "home" if home else "away", "is_home": home,
+                    "starter": r.starter, "played": True, "upcoming": True,
+                })
+    up = pd.DataFrame(rows)
+    for c in ["minutes"] + P.BASE_STATS:
+        up[c] = np.nan
+    return up
+
+
+def predict_open_props(stats: list[str], *, days_ahead: float = 2.0, now: pd.Timestamp | None = None,
+                       markets: pd.DataFrame | None = None) -> pd.DataFrame:
+    """Fit on every finished player-game and price every open Kalshi prop
+    market for games in the next `days_ahead` days."""
+    from . import data as D
+
+    season = D.current_season()
+    box = P.load_box(list(range(2019, season + 1)))
+    up_games = D.load_upcoming(season)
+    now = now if now is not None else pd.Timestamp.now(tz="UTC")
+    up_games = up_games[(up_games.tip_utc > now - pd.Timedelta(hours=1))
+                        & (up_games.tip_utc < now + pd.Timedelta(days=days_ahead))]
+    mk = open_prop_markets(stats) if markets is None else markets
+    if mk.empty or up_games.empty:
+        return pd.DataFrame()
+    up_rows = upcoming_player_rows(box, up_games)
+    box["upcoming"] = False
+    allrows = pd.concat([box, up_rows], ignore_index=True)
+    allrows["played"] = allrows.played.astype(bool)
+    allrows["minutes"] = allrows.minutes.fillna(0.0)  # only feeds shifted features
+    for c in P.BASE_STATS:
+        allrows[c] = allrows[c].fillna(0.0)
+    feat = P.build_features(allrows)
+    hist = feat[~feat.upcoming.astype(bool)]
+    fut = feat[feat.upcoming.astype(bool)]
+    model = P.PropModel(stats).fit(hist)
+
+    mk = PM.attach_games(mk, [season])
+    mk = mk[mk.game_id.notna()].copy()
+    mk["game_id"] = mk.game_id.astype(int)
+    mk = match_players(mk, fut)
+    mk = mk[mk.athlete_id.notna()].copy()
+    mk["athlete_id"] = mk.athlete_id.astype(fut.athlete_id.dtype)
+    X = fut.set_index(["game_id", "athlete_id"])
+    out = []
+    for stat in stats:
+        m = mk[mk.stat == stat]
+        if m.empty:
+            continue
+        x = X.reindex(pd.MultiIndex.from_arrays([m.game_id, m.athlete_id])).reset_index()
+        ok = x.min_ewm10.notna().values
+        m, x = m[ok].copy(), x[ok]
+        if m.empty:
+            continue
+        m["mu"] = model.predict_mean(x, stat)
+        m["min_pred"] = model.min_model.predict(model._prep(x)[model._min_feats()].values)
+        m["p_yes"] = model.prob_at_least(m.mu.values, m.threshold.values, stat)
+        out.append(m)
+    return pd.concat(out, ignore_index=True) if out else pd.DataFrame()

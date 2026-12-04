@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "sbm"
 version = "0.1.0"
-description = "Sports betting model: market data logger (Kalshi first, NBA first)"
+description = "Sports betting model: market data logger and prediction models (Kalshi first, NBA first)"
 requires-python = ">=3.11"
 dependencies = [
     "httpx>=0.27",
@@ -16,6 +16,9 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "pytest-asyncio>=0.23"]
+# Prediction model and backtests (sbm model ...). Kept optional so the
+# logger server doesn't need it.
+model = ["numpy>=1.26", "pandas>=2.1", "pyarrow>=15", "scikit-learn>=1.4", "scipy>=1.11"]
 
 [project.scripts]
 sbm = "sbm.cli:main"
