@@ -62,7 +62,8 @@ def load_box(seasons: list[int]) -> pd.DataFrame:
         p = _season_file("player_box", s)
         if p is None:
             continue
-        df = pd.read_parquet(p)
+        from .data import _append_fill, espn_fill
+        df = _append_fill(pd.read_parquet(p), espn_fill(s)[1], ["game_id", "athlete_id"])
         frames.append(df[[c for c in BOX_COLS if c in df.columns]])
     b = pd.concat(frames, ignore_index=True)
     b = b[b.team_id.isin(NBA_TEAM_IDS) & b.opponent_team_id.isin(NBA_TEAM_IDS)]

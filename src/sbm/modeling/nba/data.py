@@ -159,6 +159,40 @@ TEAM_BOX_COLS = [
 ]
 
 
+def espn_fill(season: int) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """(team_rows, player_rows) from ESPN for this season's finished games the
+    hoopR mirror doesn't have yet (see espn_fill.py). Empty for past seasons or
+    when ESPN can't be reached."""
+    if season != current_season():
+        return pd.DataFrame(), pd.DataFrame()
+    try:
+        from . import espn_fill as EF
+        sp, tp = _season_file("schedules", season), _season_file("team_box", season)
+        if sp is None:
+            return pd.DataFrame(), pd.DataFrame()
+        sch = pd.read_parquet(sp, columns=["game_id", "season", "season_type", "start_date", "home_id", "away_id"])
+        sch["home_id"] = pd.to_numeric(sch.home_id, errors="coerce")
+        sch["away_id"] = pd.to_numeric(sch.away_id, errors="coerce")
+        sch = sch[sch.home_id.isin(NBA_TEAM_IDS) & sch.away_id.isin(NBA_TEAM_IDS)
+                  & sch.season_type.isin([2, 3, 5])].copy()
+        sch["tip_utc"] = pd.to_datetime(sch.start_date, utc=True)
+        sch["game_id"] = sch.game_id.astype(int)
+        have = set(pd.read_parquet(tp, columns=["game_id"]).game_id.astype(int)) if tp is not None else set()
+        return EF.recent_games(season, have, sch)
+    except Exception as e:  # never let the fill break the models
+        log.warning("ESPN fill failed, using the mirror only: %s", e)
+        return pd.DataFrame(), pd.DataFrame()
+
+
+def _append_fill(df: pd.DataFrame, fill: pd.DataFrame, key: list[str]) -> pd.DataFrame:
+    if fill is None or fill.empty:
+        return df
+    fill = fill[~fill.game_id.isin(set(df.game_id.astype(int)))]
+    if fill.empty:
+        return df
+    return pd.concat([df, fill[[c for c in df.columns if c in fill.columns]]], ignore_index=True)
+
+
 def load_team_box(seasons: list[int]) -> pd.DataFrame:
     frames = []
     for s in seasons:
@@ -166,7 +200,7 @@ def load_team_box(seasons: list[int]) -> pd.DataFrame:
         if p is None:
             log.warning("no team box file for season %s", s)
             continue
-        df = pd.read_parquet(p)
+        df = _append_fill(pd.read_parquet(p), espn_fill(s)[0], ["game_id", "team_id"])
         frames.append(df[[c for c in TEAM_BOX_COLS if c in df.columns]])
     tb = pd.concat(frames, ignore_index=True)
     tb = tb[tb.team_id.isin(NBA_TEAM_IDS) & tb.opponent_team_id.isin(NBA_TEAM_IDS)]
@@ -183,6 +217,20 @@ def load_schedule(seasons: list[int]) -> pd.DataFrame:
         if p is None:
             continue
         df = pd.read_parquet(p)
+        t = espn_fill(s)[0]
+        if not t.empty:  # games ESPN has finished but the mirror hasn't caught up on
+            try:
+                score = {(int(r.game_id), r.team_home_away): r.team_score for r in t.itertuples()}
+                sel = df.game_id.astype(int).isin({k[0] for k in score})
+                df = df.copy()
+                df.loc[sel, "status_type_completed"] = True
+                gid = df.loc[sel, "game_id"].astype(int)
+                for side in ("home", "away"):
+                    v = [score.get((g, side)) for g in gid]
+                    df.loc[sel, f"{side}_score"] = [None if x is None else str(int(x)) for x in v] \
+                        if df[f"{side}_score"].dtype.kind not in "fi" else v
+            except Exception as e:
+                log.warning("ESPN fill: couldn't mark finished games in the schedule: %s", e)
         frames.append(df[["game_id", "season", "season_type", "start_date", "neutral_site",
                           "status_type_completed", "home_id", "away_id",
                           "home_abbreviation", "away_abbreviation", "home_score",
@@ -255,7 +303,7 @@ def load_player_box(seasons: list[int]) -> pd.DataFrame:
         p = _season_file("player_box", s)
         if p is None:
             continue
-        df = pd.read_parquet(p)
+        df = _append_fill(pd.read_parquet(p), espn_fill(s)[1], ["game_id", "athlete_id"])
         frames.append(df[[c for c in PLAYER_COLS if c in df.columns]])
     pb = pd.concat(frames, ignore_index=True)
     pb = pb[pb.team_id.isin(NBA_TEAM_IDS)]
