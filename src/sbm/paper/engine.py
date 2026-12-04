@@ -20,6 +20,7 @@ import json
 import logging
 import sqlite3
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -74,6 +75,25 @@ class PaperEngine:
         self._last_equity_ms = 0
         self._skip_seen: dict[tuple, int] = {}
         self._day_start: tuple[str, float] | None = None
+        self._depth = 0
+
+    @contextmanager
+    def _tx(self):
+        """Short write transaction. Never held across network calls: the logger
+        writes to the same file thousands of times a minute."""
+        if self._depth == 0:
+            self.con.execute("BEGIN IMMEDIATE")
+        self._depth += 1
+        try:
+            yield
+        except BaseException:
+            self._depth -= 1
+            if self._depth == 0:
+                self.con.execute("ROLLBACK")
+            raise
+        self._depth -= 1
+        if self._depth == 0:
+            self.con.execute("COMMIT")
 
     # ------------------------------------------------------------------ account
     def account(self) -> sqlite3.Row:
@@ -84,6 +104,10 @@ class PaperEngine:
         return self._new_account(self.cfg.start_cash, self.md.now_ms)
 
     def _new_account(self, cash: float, ts: int) -> sqlite3.Row:
+        with self._tx():
+            return self._new_account_writes(cash, ts)
+
+    def _new_account_writes(self, cash: float, ts: int) -> sqlite3.Row:
         cur = self.con.execute(
             "INSERT INTO paper_accounts (name, start_cash, cash, status, settings_json, created_ms, updated_ms)"
             " VALUES (?,?,?,?,?,?,?)",
@@ -134,35 +158,34 @@ class PaperEngine:
     def step(self, ts: int | None = None) -> None:
         ts = ts if ts is not None else now_ms()
         self.md.now_ms = ts
-        self.con.execute("BEGIN IMMEDIATE")
-        try:
+        with self._tx():
             self.apply_control(ts)
-            acct = self.account()
-            aid = acct["id"]
-            self.settle(aid, ts)
-            self.work_resting(aid, ts)
-            pos_value = self.mark(aid, ts)
-            acct = self.account()
-            equity = acct["cash"] + pos_value
-            halt = self.risk_check(acct, equity, ts)
-            if acct["status"] != "running":
-                self._activity(aid, "Paused: not placing new bets. Open bets still settle.")
-            elif halt:
-                self._activity(aid, halt)
-            else:
-                self.decide(acct, equity, ts)
-            acct = self.account()
-            pos_value = self._positions_value(aid)
+        acct = self.account()
+        aid = acct["id"]
+        self.settle(aid, ts)
+        self._expire_settled_orders(aid, ts)
+        self.work_resting(aid, ts)
+        pos_value = self.mark(aid, ts)
+        acct = self.account()
+        equity = acct["cash"] + pos_value
+        halt = self.risk_check(acct, equity, ts)
+        if acct["status"] != "running":
+            self._activity(aid, "Paused: not placing new bets. Open bets still settle.")
+        elif halt:
+            self._activity(aid, halt)
+        else:
+            self.decide(acct, equity, ts)
+        acct = self.account()
+        pos_value = self._positions_value(aid)
+        with self._tx():
             self.con.execute("UPDATE paper_accounts SET updated_ms=? WHERE id=?", (ts, aid))
             if ts - self._last_equity_ms >= self.cfg.equity_every_ms:
                 self.con.execute(
                     "INSERT OR REPLACE INTO paper_equity VALUES (?,?,?,?,?)",
-                    (aid, ts, round(acct["cash"], 6), round(pos_value, 6), round(acct["cash"] + pos_value, 6)))
-                self._last_equity_ms = ts
-            self.con.execute("COMMIT")
-        except BaseException:
-            self.con.execute("ROLLBACK")
-            raise
+                    (aid, ts, round(acct["cash"], 6), round(pos_value, 6),
+                     round(acct["cash"] + pos_value, 6)))
+        if ts - self._last_equity_ms >= self.cfg.equity_every_ms:
+            self._last_equity_ms = ts
 
     # ------------------------------------------------------------------ settle
     def settle(self, aid: int, ts: int) -> None:
@@ -174,18 +197,24 @@ class PaperEngine:
             value = r.yes_value if p["side"] == "yes" else 1.0 - r.yes_value
             payout = round(p["count"] * value, 6)
             pnl = round(payout - p["cost"] - p["fees"], 6)
-            self.con.execute(
-                "UPDATE paper_positions SET status='settled', result=?, settle_value=?, closed_ms=?,"
-                " payout=?, pnl=?, mark_price=?, mark_ms=? WHERE id=?",
-                (r.result, value, ts, payout, pnl, value, ts, p["id"]))
-            self.con.execute(
-                "UPDATE paper_accounts SET cash=cash+?, realized_pnl=realized_pnl+? WHERE id=?",
-                (payout, pnl, aid))
             label = p["title"] or p["ticker"]
             outcome = ("won" if value == 1 else "lost" if value == 0 else f"settled at {value:.2f}")
-            self._log(aid, ts, "info", p["strategy"], p["ticker"],
-                      f"{label} ({p['side'].upper()}) {outcome}: {p['count']} contracts paid "
-                      f"${payout:,.2f}, {'+' if pnl >= 0 else '-'}${abs(pnl):,.2f} after fees.")
+            with self._tx():
+                self._settle_one(aid, p, r, value, payout, pnl, ts, label, outcome)
+
+    def _settle_one(self, aid, p, r, value, payout, pnl, ts, label, outcome) -> None:
+        self.con.execute(
+            "UPDATE paper_positions SET status='settled', result=?, settle_value=?, closed_ms=?,"
+            " payout=?, pnl=?, mark_price=?, mark_ms=? WHERE id=? AND status='open'",
+            (r.result, value, ts, payout, pnl, value, ts, p["id"]))
+        self.con.execute(
+            "UPDATE paper_accounts SET cash=cash+?, realized_pnl=realized_pnl+? WHERE id=?",
+            (payout, pnl, aid))
+        self._log(aid, ts, "info", p["strategy"], p["ticker"],
+                  f"{label} ({p['side'].upper()}) {outcome}: {p['count']} contracts paid "
+                  f"${payout:,.2f}, {'+' if pnl >= 0 else '-'}${abs(pnl):,.2f} after fees.")
+
+    def _expire_settled_orders(self, aid: int, ts: int) -> None:
         # Resting orders on markets that are over can't fill any more.
         for o in self.con.execute(
                 "SELECT * FROM paper_orders WHERE account_id=? AND status='resting'", (aid,)).fetchall():
@@ -204,11 +233,12 @@ class PaperEngine:
                              (q, last_seen, ts, o["id"]))
             if n > 0:
                 fee = F.order_fee([(o["price"], n)], maker=True, maker_fee_series=F.has_maker_fee(o["ticker"]))
-                self._record_fill(o, n, [(o["price"], n)], fee, last_fill or ts, "maker")
                 filled = o["filled"] + n
                 st = "filled" if filled >= o["count"] else "resting"
-                self.con.execute("UPDATE paper_orders SET filled=?, status=?, updated_ms=? WHERE id=?",
-                                 (filled, st, ts, o["id"]))
+                with self._tx():
+                    self._record_fill(o, n, [(o["price"], n)], fee, last_fill or ts, "maker")
+                    self.con.execute("UPDATE paper_orders SET filled=?, status=?, updated_ms=? WHERE id=?",
+                                     (filled, st, ts, o["id"]))
                 if st == "filled":
                     continue
             o = self.con.execute("SELECT * FROM paper_orders WHERE id=?", (o["id"],)).fetchone()
@@ -297,7 +327,6 @@ class PaperEngine:
 
     def decide(self, acct: sqlite3.Row, equity: float, ts: int) -> None:
         aid = acct["id"]
-        rules = self.cfg.rules
         busy_tickers = {r[0] for r in self.con.execute(
             "SELECT ticker FROM paper_positions WHERE account_id=? AND status='open'"
             " UNION SELECT ticker FROM paper_orders WHERE account_id=? AND status='resting'", (aid, aid))}
@@ -307,8 +336,10 @@ class PaperEngine:
         # Evaluate every candidate, then place the best ones first.
         scored = []
         cands = self.candidates(ts)
+        held = set()
         for c in cands:
             if c.ticker in busy_tickers or f"{c.strategy}|{c.group}" in taken_groups:
+                held.add(c.group)
                 continue
             try:
                 ev = self._evaluate(c, aid, ts)
@@ -329,9 +360,9 @@ class PaperEngine:
                 acct = self.account()
             else:
                 capped += 1
-        self._activity(aid, self._summary(cands, scored, placed, capped, ts))
+        self._activity(aid, self._summary(cands, scored, placed, capped, ts, len(held)))
 
-    def _summary(self, cands, scored, placed, capped, ts) -> str:
+    def _summary(self, cands, scored, placed, capped, ts, held: int = 0) -> str:
         rules = self.cfg.rules
         if not cands:
             nxt = self._next_tip(ts)
@@ -348,7 +379,12 @@ class PaperEngine:
             msg += f"; placed {placed} new order{'s' if placed != 1 else ''}"
         if capped:
             msg += f"; {capped} skipped because the bet-size limits were full"
-        return msg + "." + ("" if scored else " No bets is the normal result when the model agrees with Kalshi.")
+        msg += "."
+        if held:
+            msg += f" Already holding or bidding on {held} of them (one bet per game or player stat line)."
+        if not scored and not held:
+            msg += " No bets is the normal result when the model agrees with Kalshi."
+        return msg
 
     def _next_tip(self, ts: int) -> int | None:
         best = None
@@ -464,24 +500,29 @@ class PaperEngine:
             if fill.count < 1:
                 return False
             fee = F.order_fee(fill.levels, maker=False, maker_fee_series=F.has_maker_fee(c.ticker))
-            oid = self._insert_order(aid, ts, c, title, "taker", round(limit, 4), n, fill.count, None,
-                                     "filled", None, e, reason, meta)
-            o = self.con.execute("SELECT * FROM paper_orders WHERE id=?", (oid,)).fetchone()
-            self.con.execute("UPDATE paper_orders SET price=? WHERE id=?", (round(fill.avg_price, 6), oid))
-            o = self.con.execute("SELECT * FROM paper_orders WHERE id=?", (oid,)).fetchone()
-            self._record_fill(o, fill.count, fill.levels, fee, ts, "taker")
-            if fill.count < n:
-                self.con.execute("UPDATE paper_orders SET status_reason=? WHERE id=?",
-                                 (f"partly filled: only {fill.count} offered at or under the limit", oid))
+            with self._tx():
+                self._taker_writes(aid, ts, c, title, limit, n, fill, fee, e, reason, meta)
             return True
         # maker
         q = maker_queue_ahead(e["book"], c.side, price)
         expires = c.tip_ms - self.cfg.maker_expire_before_ms
-        self._insert_order(aid, ts, c, title, "maker", price, n, 0, q, "resting", expires, e, reason, meta)
-        self._log(aid, ts, "info", c.strategy, c.ticker,
-                  f"Bid {n} x {label} {c.side.upper()} at {price * 100:.0f}c (resting; "
-                  f"{q:,.0f} contracts ahead in line). {reason}")
+        with self._tx():
+            self._insert_order(aid, ts, c, title, "maker", price, n, 0, q, "resting", expires, e, reason, meta)
+            self._log(aid, ts, "info", c.strategy, c.ticker,
+                      f"Bid {n} x {label} {c.side.upper()} at {price * 100:.0f}c (resting; "
+                      f"{q:,.0f} contracts ahead in line). {reason}")
         return True
+
+    def _taker_writes(self, aid, ts, c, title, limit, n, fill, fee, e, reason, meta) -> None:
+        oid = self._insert_order(aid, ts, c, title, "taker", round(limit, 4), n, fill.count, None,
+                                 "filled", None, e, reason, meta)
+        o = self.con.execute("SELECT * FROM paper_orders WHERE id=?", (oid,)).fetchone()
+        self.con.execute("UPDATE paper_orders SET price=? WHERE id=?", (round(fill.avg_price, 6), oid))
+        o = self.con.execute("SELECT * FROM paper_orders WHERE id=?", (oid,)).fetchone()
+        self._record_fill(o, fill.count, fill.levels, fee, ts, "taker")
+        if fill.count < n:
+            self.con.execute("UPDATE paper_orders SET status_reason=? WHERE id=?",
+                             (f"partly filled: only {fill.count} offered at or under the limit", oid))
 
     def _insert_order(self, aid, ts, c, title, otype, price, count, filled, queue, status, expires, e,
                       reason, meta) -> int:
