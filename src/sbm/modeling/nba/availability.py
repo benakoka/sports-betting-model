@@ -69,6 +69,7 @@ class TeamAvailability:
     lineup_known: bool = False                   # nba.com has a starting five for this team
     sits: set = field(default_factory=set)       # ESPN athlete ids expected to sit
     starters: set = field(default_factory=set)   # ESPN athlete ids expected to start
+    listed: set = field(default_factory=set)     # ids nba.com lists as starting or bench tonight
     statuses: dict = field(default_factory=dict)  # athlete id -> raw status (for display)
     unmatched: list = field(default_factory=list)  # names we couldn't find on the roster
 
@@ -133,13 +134,27 @@ def team_availability(news: pd.DataFrame, games: pd.DataFrame, rosters: pd.DataF
                     a.statuses[aid] = "inactive"
                 elif r.status == "starting":
                     a.starters.add(aid)
+                    a.listed.add(aid)
                     a.sits.discard(aid)  # in the starting five beats an older "out"
+                elif r.status == "bench":
+                    a.listed.add(aid)
             a.lineup_known = len(a.starters) >= 5
             if a.report_in or a.lineup_known:
                 out[(int(g.game_id), tid)] = a
             if a.unmatched:
                 log.info("availability: unmatched names for team %s: %s", tid, ", ".join(a.unmatched))
     return out
+
+
+def season_rosters(box: pd.DataFrame, seasons: int = 2) -> pd.DataFrame:
+    """Everyone who appeared in a box score (played or not) in the last
+    `seasons` seasons, on the team he appeared for most recently. Broader than
+    the last game's box: injured players drop out of box scores after a game
+    or two, and their names still have to match the injury report and lineups."""
+    recent = box[box.season >= box.season.max() - (seasons - 1)]
+    order = "tip_utc" if "tip_utc" in recent else "game_id"
+    return recent.sort_values(order).groupby("athlete_id", as_index=False).last()[
+        ["athlete_id", "team_id", "athlete_display_name"]]
 
 
 def load_availability(db_path, games: pd.DataFrame, rosters: pd.DataFrame

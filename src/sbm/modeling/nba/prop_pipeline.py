@@ -240,12 +240,22 @@ def upcoming_player_rows(box: pd.DataFrame, games: pd.DataFrame, avail: dict | N
     avail = avail or {}
     rows = []
     roster = current_rosters(box)
+    latest = box.sort_values("tip_utc").groupby("athlete_id").last()
     for g in games.itertuples():
         for team, opp, home in ((g.home_id, g.away_id, 1), (g.away_id, g.home_id, 0)):
             tr = roster[roster.team_id == team]
+            a = avail.get((int(g.game_id), int(team)))
+            # Players back from an absence aren't in the last game's box; tonight's
+            # lineup listing them (starting or bench) brings them back.
+            back = sorted(x for x in (a.listed if a is not None else set())
+                          if x not in set(tr.athlete_id.astype(int)) and x in latest.index)
+            if back:
+                extra = latest.loc[back].reset_index()
+                extra["team_id"] = team
+                extra["played"] = True
+                tr = pd.concat([tr, extra[[c for c in tr.columns if c in extra.columns]]], ignore_index=True)
             if tr.empty:
                 continue
-            a = avail.get((int(g.game_id), int(team)))
             for r in tr.itertuples():
                 aid = int(r.athlete_id)
                 if a is not None and a.report_in:
@@ -300,7 +310,7 @@ def predict_open_props(stats: list[str], *, days_ahead: float = 2.0, now: pd.Tim
     mk = open_prop_markets(stats) if markets is None else markets
     if mk.empty or up_games.empty:
         return pd.DataFrame()
-    avail = AV.load_availability(db_path, up_games, current_rosters(box)) if db_path else {}
+    avail = AV.load_availability(db_path, up_games, AV.season_rosters(box)) if db_path else {}
     up_rows = upcoming_player_rows(box, up_games, avail)
     box["upcoming"] = False
     allrows = pd.concat([box, up_rows], ignore_index=True)

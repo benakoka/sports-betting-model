@@ -117,3 +117,34 @@ def test_upcoming_rows_without_report_repeat_last_game():
     up = PP.upcoming_player_rows(_box(), GAMES).set_index("athlete_id")
     assert not up.loc[1, "played"]  # Ja sat last game and nothing says he's back
     assert up.loc[2, "played"]
+
+
+def test_returning_player_listed_in_lineup_gets_a_row():
+    """A player who missed the team's last game isn't in its box score; when
+    tonight's lineup lists him he must be priced and counted as playing."""
+    box = _box()
+    old = {"game_id": 200, "team_id": 22, "athlete_id": 13, "athlete_display_name": "Donovan Clingan",
+           "athlete_jersey": "23", "athlete_position_abbreviation": "C",
+           "tip_utc": pd.Timestamp("2026-11-28", tz="UTC"), "played": True, "starter": True}
+    box = pd.concat([box, pd.DataFrame([old])], ignore_index=True)
+    a = AV.TeamAvailability(report_in=True, lineup_known=True, starters={11, 13, 12}, listed={11, 12, 13})
+    up = PP.upcoming_player_rows(box, GAMES, {(401, 22): a}).set_index("athlete_id")
+    assert 13 in up.index and up.loc[13, "played"] and up.loc[13, "starter"]
+    assert up.loc[13, "team_id"] == 22 and up.loc[13, "athlete_position_abbreviation"] == "C"
+    # not listed tonight -> still left out
+    a2 = AV.TeamAvailability(report_in=True)
+    up2 = PP.upcoming_player_rows(box, GAMES, {(401, 22): a2})
+    assert 13 not in set(up2.athlete_id)
+
+
+def test_season_roster_matches_players_missing_from_last_box(tmp_path):
+    box = pd.DataFrame({
+        "athlete_id": [1, 1, 2], "team_id": [29, 29, 29], "season": [2027, 2027, 2027],
+        "athlete_display_name": ["Ja Morant", "Ja Morant", "Zach Edey"],
+        "tip_utc": pd.to_datetime(["2026-11-01", "2026-11-03", "2026-12-01"], utc=True)})
+    r = AV.season_rosters(box)
+    assert set(r.athlete_id) == {1, 2}
+    events = [ev("nba_lineups", "MEM", "Ja Morant", "bench", "401|1", kind="lineup"),
+              ev("nba_injury_report", "MEM", "Zach Edey", "out", "2026-12-05|MEM@POR|MEM|Zach Edey")]
+    av = AV.load_availability(make_db(tmp_path, events), GAMES, r)
+    assert av[(401, 29)].listed == {1} and av[(401, 29)].sits == {2}

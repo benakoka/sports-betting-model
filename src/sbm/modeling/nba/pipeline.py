@@ -71,9 +71,7 @@ def build_dataset(seasons: list[int] | None = None, *, with_kalshi: bool = True,
     if db_path is not None and len(upcoming):
         from . import availability as AV
         soon = upcoming[upcoming.tip_utc < pd.Timestamp.now(tz="UTC") + pd.Timedelta(days=3)]
-        recent = pb[pb.season == pb.season.max()].sort_values("game_id")
-        rosters = recent.groupby("athlete_id", as_index=False).last()[
-            ["athlete_id", "team_id", "athlete_display_name"]]
+        rosters = AV.season_rosters(pb)
         avail = AV.load_availability(db_path, soon, rosters)
     sits = {k: a.sits for k, a in avail.items() if a.report_in or a.lineup_known}
     feats = Fm.build_features(games, pb, upcoming, cfg, expected_sits=sits)
