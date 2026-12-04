@@ -66,8 +66,12 @@ class PropPrices:
         # Kalshi player id -> {"name", "image_url"} for players the live feed hasn't
         # looked up yet (it only starts 4 h before tip), so cards always have a
         # name and headshot as soon as a prop is listed.
-        self.players: dict[str, dict] = {}
+        # Saved to disk so a restart (every deploy restarts the dashboard) doesn't
+        # wipe them and leave cards without photos until the next lookup round.
+        self._players_path = self.db_path.parent / "player_lookups.json"
+        self.players: dict[str, dict] = self._load_players()
         self._player_failed: dict[str, float] = {}
+        self._players_lock = threading.Lock()
         self._stop = threading.Event()
 
     @staticmethod
@@ -140,26 +144,51 @@ class PropPrices:
         finally:
             con.close()
 
-    def lookup_players(self, game_key: str, limit: int = 40) -> None:
+    def _load_players(self) -> dict[str, dict]:
+        try:
+            d = json.loads(self._players_path.read_text())
+            return {k: v for k, v in d.items() if isinstance(v, dict)} if isinstance(d, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _save_players(self) -> None:
+        try:
+            tmp = self._players_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.players))
+            tmp.replace(self._players_path)
+        except OSError as e:
+            log.info("Could not save player lookups: %s", e)
+
+    def lookup_player(self, pid: str, retry_after_s: float = 600) -> dict | None:
+        """Name and headshot URL for one Kalshi player id (cached, saved to disk)."""
+        if pid in self.players:
+            return self.players[pid]
+        if not _PLAYER_ID.match(pid or "") or time.time() - self._player_failed.get(pid, 0) < retry_after_s:
+            return None
+        try:
+            st = self._fetch(f"{KALSHI_REST}/structured_targets/{pid}").get("structured_target") or {}
+        except Exception as e:
+            log.info("Player lookup %s failed: %s", pid, e)
+            self._player_failed[pid] = time.time()
+            return None
+        d = st.get("details") or {}
+        name = st.get("name") or " ".join(x for x in (d.get("first_name"), d.get("last_name")) if x) or None
+        info = {"name": name, "image_url": d.get("image_url")}
+        with self._players_lock:
+            self.players[pid] = info
+            self._save_players()
+        return info
+
+    def lookup_players(self, game_key: str, limit: int = 60) -> None:
         known = self._known_players()
         ids = {m["player_id"] for m in list(self.markets.values())
                if m["game_key"] == game_key and m.get("player_id")}
-        todo = [pid for pid in sorted(ids) if pid not in known and pid not in self.players
-                and time.time() - self._player_failed.get(pid, 0) > 3600 and _PLAYER_ID.match(pid)]
+        todo = [pid for pid in sorted(ids) if pid not in known and pid not in self.players]
         for pid in todo[:limit]:
             if self._stop.is_set():
                 return
-            try:
-                st = self._fetch(f"{KALSHI_REST}/structured_targets/{pid}").get("structured_target") or {}
-            except Exception as e:
-                log.info("Player lookup %s failed: %s", pid, e)
-                self._player_failed[pid] = time.time()
-                time.sleep(self.min_gap_s * 3)
-                continue
-            d = st.get("details") or {}
-            name = st.get("name") or " ".join(x for x in (d.get("first_name"), d.get("last_name")) if x) or None
-            self.players[pid] = {"name": name, "image_url": d.get("image_url")}
-            time.sleep(self.min_gap_s)
+            ok = self.lookup_player(pid)
+            time.sleep(self.min_gap_s if ok else self.min_gap_s * 3)
 
     def start(self) -> None:
         def loop() -> None:
@@ -248,7 +277,6 @@ def props(con: sqlite3.Connection, prices: PropPrices | None, sport: str = "nba"
         name = d.get("player_name") or pinfo.get("name") or names.get(d.get("player_id") or "")
         if not name:
             continue  # never show a nameless card
-        has_img = pinfo.get("has_img") or bool((looked_up.get(d.get("player_id") or "") or {}).get("image_url"))
         bid, ask = d.get("bid"), d.get("ask")
         chance = (bid + ask) / 2 if bid is not None and ask is not None else d.get("last")
         g = games.get(d.get("game_key") or "", {})
@@ -262,7 +290,7 @@ def props(con: sqlite3.Connection, prices: PropPrices | None, sport: str = "nba"
             "stat_label": STAT_LABEL[d["stat"]], "line": line,
             "player_id": d.get("player_id"), "player": name, "team": team_info(team),
             "photo": (f"/img/player/{d['player_id']}.png?i={_initials(name)}"
-                      if d.get("player_id") and has_img else None),
+                      if d.get("player_id") else None),
             "initials": _initials(name),
             "bid": bid, "ask": ask, "chance": chance,
             "current": cur, "minutes": d.get("minutes"), "hit": hit,
@@ -370,7 +398,7 @@ def game_detail(con: sqlite3.Connection, key: str) -> dict:
         for r in rows:
             pid = r["player_id"]
             r["photo"] = (f"/img/player/{pid}.png?i={_initials(r.get('player_name'))}"
-                          if players.get(pid, {}).get("has_img") else None)
+                          if pid and (players.get(pid, {}).get("has_img") or _PLAYER_ID.match(pid)) else None)
             r["initials"] = _initials(r.get("player_name"))
             out["box"].setdefault(r.get("team") or "?", []).append(r)
         for team, ps in out["box"].items():

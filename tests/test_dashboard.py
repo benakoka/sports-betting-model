@@ -441,3 +441,54 @@ def test_prop_cards_always_have_name_and_photo(tmp_path):
         assert live_view.player_image_url(ro, pid, prices).endswith("VWEMBANYAMA1.webp")
     finally:
         ro.close()
+
+
+def test_player_photos_survive_restart_and_load_on_demand(tmp_path):
+    """Regression guard: photos vanished after every deploy because player lookups
+    lived only in memory. Lookups are saved to disk, every card with a player id
+    gets a photo URL, and the image route asks Kalshi itself if nobody has yet."""
+    import sqlite3
+
+    from sbm.dashboard import data as dash_data
+    from sbm.dashboard import live_view
+    from sbm.dashboard.teams import image_type
+    from sbm.live import store
+
+    db = tmp_path / "db.sqlite3"
+    con = sqlite3.connect(db)
+    con.executescript(store.SCHEMA)
+    con.close()
+    pid, pid2 = "b269496a-6cdf-466d-aa1a-c648b20591ae", "21e37a74-41d2-4c09-9f05-9b20a14ba88b"
+    webp = b"RIFF\x10\x00\x00\x00WEBPVP8 " + b"\x00" * 20
+    calls = []
+
+    def kalshi(url):
+        calls.append(url)
+        p = url.rsplit("/", 1)[-1]
+        return {"structured_target": {"name": "Player " + p[:4], "details": {
+            "image_url": f"https://assets.kalshi.com/structured_targets/NBA_X_{p[:4]}.webp"}}}
+
+    a = live_view.PropPrices(db, min_gap_s=0, fetch=kalshi)
+    assert a.lookup_player(pid)["image_url"].endswith(".webp")
+    assert (tmp_path / "player_lookups.json").exists()
+
+    def down(url):
+        raise OSError("Kalshi unreachable")
+
+    b = live_view.PropPrices(db, min_gap_s=0, fetch=down)  # a restart, with Kalshi down
+    b.markets["T1"] = {"ticker": "T1", "game_key": "26DEC04SASDAL", "series": "KXNBAPTS", "stat": "points",
+                       "player_id": pid, "team_id": None, "player_name": None, "line": 20,
+                       "bid": .5, "ask": .52, "last": None, "status": "active", "title": "", "ts_ms": 1}
+    ro = dash_data.connect_ro(db)
+    try:
+        rows = live_view.props(ro, b)
+        assert rows and all(r["player"] and r["photo"] for r in rows)
+    finally:
+        ro.close()
+
+    app = App(db, sample_growth=False)
+    app.prices._fetch = kalshi
+    app.images._fetch = lambda url: webp
+    body, ctype = app.image("player", pid2, "VE")  # never looked up before: fetched on demand
+    assert image_type(body) == "image/webp" and ctype == "image/webp"
+    assert any(pid2 in c for c in calls)
