@@ -218,6 +218,11 @@ body.noscroll { overflow: hidden; }
 .bet .t { font-weight: 600; line-height: 1.25; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .bet .d { color: var(--mut); font-size: 13.5px; }
 .bet .d.sm { font-size: 12.5px; }
+.bet .money { display: flex; align-items: flex-end; gap: 10px; margin: 6px 0 4px; }
+.bet .money div { display: flex; flex-direction: column; }
+.bet .money small { color: var(--mut); font-size: 11.5px; line-height: 1.2; }
+.bet .money b { font-size: 21px; line-height: 1.1; }
+.bet .money i { font-style: normal; color: var(--mut); padding-bottom: 2px; }
 .bet .d .live { font-size: 10px; padding: 2px 5px; }
 .bet .amt, .papercard .amt { text-align: right; white-space: nowrap; }
 .bet .amt b, .papercard .amt b { display: block; font-size: 18px; }
