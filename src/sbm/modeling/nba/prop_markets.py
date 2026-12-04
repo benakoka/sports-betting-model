@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import threading
 import time
@@ -184,14 +185,17 @@ class _ThreadApi(_Api):
 
 
 def sync_prop_candles(mk: pd.DataFrame, *, window_h: float = 3.0, after_min: int = 2,
+                      store: str = "candles",
                       rps: float = 8.0, workers: int = 6, batch: int = 50,
                       progress_every: int = 2000) -> pd.DataFrame:
     """Fetch 1-minute candles around tip for every settled market in `mk`
     that has a tip time and isn't cached yet. Returns all cached candles for
     the tickers in `mk`."""
-    store_dir = _cache() / "candles"
+    # store="candles": pre-game window. store="ingame": tip to after_min
+    # minutes after tip (window_h=0, after_min=180).
+    store_dir = _cache() / store
     store_dir.mkdir(exist_ok=True)
-    done_file = _cache() / "candles_done.json"
+    done_file = _cache() / f"{store}_done.json"
     done = set(json.loads(done_file.read_text())) if done_file.exists() else set()
     todo = mk[mk.tip_utc.notna() & ~mk.ticker.isin(done)
               & mk.status.isin(["finalized", "settled", "determined"])]
@@ -246,7 +250,11 @@ def sync_prop_candles(mk: pd.DataFrame, *, window_h: float = 3.0, after_min: int
                                            "volume", "open_interest"])
         part.to_parquet(store_dir / f"part_{int(time.time() * 1000)}.parquet", index=False)
         done.update(finished)
-        done_file.write_text(json.dumps(sorted(done)))
+        if done_file.exists():  # another process may share the store
+            done.update(json.loads(done_file.read_text()))
+        tmp = done_file.with_suffix(f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(sorted(done)))
+        tmp.replace(done_file)
         rows, finished = [], []
 
     def run(job):
@@ -269,11 +277,11 @@ def sync_prop_candles(mk: pd.DataFrame, *, window_h: float = 3.0, after_min: int
                     log.info("  prop candles %d/%d", count, len(todo))
                     flush()
     flush()
-    return load_prop_candles(set(mk.ticker))
+    return load_prop_candles(set(mk.ticker), store=store)
 
 
-def load_prop_candles(tickers: set[str] | None = None) -> pd.DataFrame:
-    parts = sorted((_cache() / "candles").glob("part_*.parquet"))
+def load_prop_candles(tickers: set[str] | None = None, store: str = "candles") -> pd.DataFrame:
+    parts = sorted((_cache() / store).glob("part_*.parquet"))
     if not parts:
         return pd.DataFrame()
     df = pd.concat([pd.read_parquet(p) for p in parts], ignore_index=True)
