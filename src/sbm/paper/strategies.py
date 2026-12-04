@@ -120,6 +120,8 @@ STRATEGIES = {"game_model": game_model, "prop_model": prop_model}
 STRATEGY_LABELS = {
     "game_model": "Game winner model",
     "prop_model": "Player prop model",
+    "prop_model_learn": "Learning bets: props (tiny, smaller edges)",
+    "game_model_learn": "Learning bets: games (tiny, smaller edges)",
 }
 
 

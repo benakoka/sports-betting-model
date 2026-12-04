@@ -239,3 +239,32 @@ def test_account_shows_rules_after_a_deploy_changes_them(tmp_path):
                 " VALUES ('old', 100, 100, 'running', ?, ?, ?)", (json.dumps({"shrink": 0.5}), T0, T0))
     a = eng.account()
     assert json.loads(a["settings_json"])["shrink"] == 0.3
+
+
+def test_small_prop_edge_gets_a_tiny_learning_bet_tracked_separately(tmp_path):
+    con, eng = _prop_engine(tmp_path)
+    t = _prop(con, "A", 15, 0.55, 0.47, 0.48)  # .475 + .3*.075 = .4975: ~1.75c at the 48c ask, under 3c
+    eng.step(T0)
+    o = con.execute("SELECT * FROM paper_orders").fetchall()
+    assert len(o) == 1 and o[0]["ticker"] == t and o[0]["strategy"] == "prop_model_learn"
+    assert o[0]["count"] * o[0]["price"] <= 0.5 and "Learning bet" in o[0]["reason"]
+    p = con.execute("SELECT strategy FROM paper_positions").fetchall()
+    assert all(r[0] == "prop_model_learn" for r in p)
+    assert "learning bet" in con.execute("SELECT activity FROM paper_accounts").fetchone()[0]
+
+
+def test_learning_bets_respect_ladder_check_and_can_be_switched_off(tmp_path):
+    con, eng = _prop_engine(tmp_path)
+    _prop(con, "A", 15, 0.55, 0.47, 0.48)
+    _prop(con, "A", 20, 0.52, 0.28, 0.29)   # flagged ladder: no learning bet either
+    eng.step(T0)
+    assert con.execute("SELECT COUNT(*) FROM paper_orders").fetchone()[0] == 0
+
+
+def test_learning_off(tmp_path):
+    from sbm.paper.sizing import SizingRules as R
+    con = _db(tmp_path)
+    eng = PaperEngine(con, DbMarketData(con), EngineConfig(strategies=("prop_model",), rules=R(learn=False)))
+    _prop(con, "A", 15, 0.55, 0.47, 0.48)
+    eng.step(T0)
+    assert con.execute("SELECT COUNT(*) FROM paper_orders").fetchone()[0] == 0

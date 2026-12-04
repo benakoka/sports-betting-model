@@ -32,7 +32,9 @@ from .teams import team_info
 
 CONTROL_FILE = "paper_control.json"
 STRATEGY_LABEL = {"game_model": "Game winner model", "prop_model": "Player prop model",
-                  "inprop_model": "In-game prop model"}
+                  "inprop_model": "In-game prop model",
+                  "prop_model_learn": "Learning bets: props (tiny, smaller edges)",
+                  "game_model_learn": "Learning bets: games (tiny, smaller edges)"}
 
 
 def _rows(con: sqlite3.Connection, sql: str, params: tuple = ()) -> list[dict]:

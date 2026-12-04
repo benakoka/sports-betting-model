@@ -16,6 +16,8 @@ cost from available cash, the way Kalshi holds buying power.
 
 from __future__ import annotations
 
+import dataclasses
+
 import json
 import logging
 import sqlite3
@@ -257,7 +259,9 @@ class PaperEngine:
             p_mkt = _side_mid(book, o["side"])
             p_eff = shrunk_p(o["model_p"], p_mkt, self.cfg.rules.shrink_for(o["strategy"], o["ticker"]))
             mfee = F.order_fee([(o["price"], 1)], maker=True, maker_fee_series=F.has_maker_fee(o["ticker"]))
-            if p_eff - o["price"] - mfee < self.cfg.rules.min_edge / 2:
+            keep_bar = (self.cfg.rules.learn_min_edge - 0.01 if str(o["strategy"]).endswith("_learn")
+                        else self.cfg.rules.min_edge / 2)
+            if p_eff - o["price"] - mfee < keep_bar:
                 self._close_order(o, ts, "cancelled", "the market moved and the edge is gone")
             elif best is not None and best >= o["price"] + 2 * TICK - 1e-9:
                 self._close_order(o, ts, "cancelled", "outbid; will re-bid at the new best price")
@@ -357,7 +361,9 @@ class PaperEngine:
             if ev:
                 scored.append(ev)
         scored.sort(key=lambda e: e["edge"], reverse=True)
-        for e in scored:
+        main = [e for e in scored if not e.get("learn")]
+        learn = [e for e in scored if e.get("learn")]
+        for e in main:
             c = e["cand"]
             if f"{c.strategy}|{c.group}" in taken_groups or c.ticker in busy_tickers:
                 continue
@@ -368,7 +374,22 @@ class PaperEngine:
                 acct = self.account()
             else:
                 capped += 1
-        self._activity(aid, self._summary(cands, scored, placed, capped, ts, len(held)))
+        learned = 0
+        for e in learn:
+            c = e["cand"]
+            lc = dataclasses.replace(c, strategy=f"{c.strategy}_learn")
+            if (f"{c.strategy}|{c.group}" in taken_groups or f"{lc.strategy}|{c.group}" in taken_groups
+                    or c.ticker in busy_tickers):
+                continue
+            if self._place(acct, equity, {**e, "cand": lc}, ts):
+                learned += 1
+                taken_groups.add(f"{lc.strategy}|{c.group}")
+                busy_tickers.add(c.ticker)
+                acct = self.account()
+        summary = self._summary(cands, main, placed, capped, ts, len(held))
+        if learned:
+            summary += f" Placed {learned} tiny learning bet{'s' if learned != 1 else ''} on smaller edges."
+        self._activity(aid, summary)
 
     def _gap_screen(self, cands: list[S.Candidate], aid: int, ts: int) -> set[str]:
         """Prop groups (one player's stat line) not to bet this cycle.
@@ -477,6 +498,9 @@ class PaperEngine:
 
     def _evaluate(self, c: S.Candidate, aid: int, ts: int) -> dict | None:
         rules = self.cfg.rules
+        # Learning bets are for props only: Ben switched the game model effectively off.
+        learnable = rules.learn and c.strategy == "prop_model"
+        bar = min(rules.min_edge, rules.learn_min_edge) if learnable else rules.min_edge
         if c.strategy == "prop_model":
             st = S.injured(self.con, c.player_name, ts)
             if st:
@@ -489,7 +513,7 @@ class PaperEngine:
         if q is not None:
             yb, ya = q
             bid_side = yb if c.side == "yes" else (None if ya is None else round(1 - ya, 4))
-            if bid_side is not None and c.p_model - bid_side < rules.min_edge:
+            if bid_side is not None and c.p_model - bid_side < bar:
                 return None
         book = self.md.book(c.ticker)
         if book is None:
@@ -513,17 +537,18 @@ class PaperEngine:
         if ask is not None and rules.min_price <= ask <= rules.max_price:
             fee1 = F.order_fee([(ask, 10)], maker=False, maker_fee_series=maker_series) / 10
             edge = p_eff - ask - fee1
-            if edge >= rules.min_edge:
+            if edge >= bar:
                 best = {"type": "taker", "price": ask, "fee1": fee1, "edge": edge}
-        if best is None and bid is not None:
+        if (best is None or best["edge"] < rules.min_edge) and bid is not None:
             price = round(bid + TICK, 2) if ask is not None and bid + TICK < ask - 1e-9 else bid
             if rules.min_price <= price <= rules.max_price:
                 fee1 = F.order_fee([(price, 10)], maker=True, maker_fee_series=maker_series) / 10
                 edge = p_eff - price - fee1
-                if edge >= rules.min_edge:
+                if edge >= bar and (best is None or edge > best["edge"]):
                     best = {"type": "maker", "price": price, "fee1": fee1, "edge": edge}
         if best is None:
             return None
+        best["learn"] = best["edge"] < rules.min_edge
         best.update({"cand": c, "book": book, "p_eff": p_eff, "mid": mid_side})
         return best
 
@@ -533,8 +558,16 @@ class PaperEngine:
         aid = acct["id"]
         price, fee1 = e["price"], e["fee1"]
         unit = price + fee1
-        f = kelly_fraction(e["p_eff"], unit) * rules.kelly_fraction
-        stake = min(f, rules.max_bet_frac) * equity
+        if e.get("learn"):
+            learn_open = self.con.execute(
+                "SELECT COALESCE(SUM(cost + fees), 0) FROM paper_positions WHERE account_id=? AND status='open'"
+                " AND strategy LIKE '%\\_learn' ESCAPE '\\'", (aid,)).fetchone()[0]
+            if learn_open + unit > rules.learn_max_open_frac * equity:
+                return False
+            stake = max(rules.learn_stake, unit)
+        else:
+            f = kelly_fraction(e["p_eff"], unit) * rules.kelly_fraction
+            stake = min(f, rules.max_bet_frac) * equity
         game_open = self._exposure(aid, game_key=c.game_key)
         all_open = self._exposure(aid)
         reserved = self._reserved(aid)
@@ -542,6 +575,8 @@ class PaperEngine:
                     rules.max_open_frac * equity - all_open, acct["cash"] - reserved)
         n = contracts_for(stake, unit)
         label = self._label(c)
+        if n < 1 and e.get("learn"):
+            return False
         if n < 1:
             cap = ("one-game limit" if rules.max_game_frac * equity - game_open < unit else
                    "total open-bet limit" if rules.max_open_frac * equity - all_open < unit else
@@ -554,12 +589,14 @@ class PaperEngine:
             return False
         meta = {"group": c.group, "tip_ms": c.tip_ms}
         title = c.title or self._title(c)
-        reason = (f"{c.note + '. ' if c.note else ''}Model {c.p_model:.0%} "
+        reason = (("Learning bet (tiny, tracked separately): edge below the normal bar. " if e.get("learn") else "")
+                  + f"{c.note + '. ' if c.note else ''}Model {c.p_model:.0%} "
                   f"(sized at {e['p_eff']:.0%} after blending with the market) vs Kalshi "
                   f"{price * 100:.0f}c for {c.side.upper()}; expected +{e['edge'] * 100:.1f}c per "
                   f"contract after fees.")
         if e["type"] == "taker":
-            limit = e["p_eff"] - rules.min_edge - fee1  # every level we take must still clear min edge
+            bar = rules.learn_min_edge if e.get("learn") else rules.min_edge
+            limit = e["p_eff"] - bar - fee1  # every level we take must still clear the edge bar
             fill = taker_fill(e["book"], c.side, n, limit)
             if fill.count < 1:
                 return False
