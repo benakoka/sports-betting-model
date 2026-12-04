@@ -399,3 +399,45 @@ def test_gzip_json(db):
             assert "games" in json.loads(gz.decompress(r.read()))
     finally:
         httpd.shutdown()
+
+
+def test_prop_cards_always_have_name_and_photo(tmp_path):
+    """Double-double markets have no "Name:" prefix, and players the live feed hasn't
+    looked up yet still get a name and Kalshi headshot (no "Unknown player")."""
+    import sqlite3
+
+    from sbm.dashboard import data as dash_data
+    from sbm.dashboard import live_view
+    from sbm.live import store
+
+    db = tmp_path / "db.sqlite3"
+    con = sqlite3.connect(db)
+    con.executescript(store.SCHEMA)
+    con.close()
+    pid = "b269496a-6cdf-466d-aa1a-c648b20591ae"
+
+    def fetch(url):
+        if "/structured_targets/" in url:
+            return {"structured_target": {"name": "Victor Wembanyama", "details": {
+                "image_url": "https://assets.kalshi.com/structured_targets/NBA_SAS_VWEMBANYAMA1.webp"}}}
+        cs = {"basketball_player": pid, "basketball_team": "t1"}
+        if "KXNBA2D-" in url:
+            return {"markets": [{"ticker": "KXNBA2D-26DEC04SASDAL-SASVWEMBANYAMA1-1", "custom_strike": cs,
+                                 "title": "Victor Wembanyama: Double Double", "yes_sub_title": "Victor Wembanyama",
+                                 "yes_bid_dollars": "0.6", "yes_ask_dollars": "0.62"}]}
+        if "KXNBAPTS-" in url:
+            return {"markets": [{"ticker": "KXNBAPTS-26DEC04SASDAL-SASVWEMBANYAMA1-20", "custom_strike": cs,
+                                 "title": "Victor Wembanyama: 20+ points", "yes_sub_title": "Victor Wembanyama: 20+",
+                                 "floor_strike": 19.5, "yes_bid_dollars": "0.88", "yes_ask_dollars": "0.89"}]}
+        return {"markets": []}
+
+    prices = live_view.PropPrices(db, min_gap_s=0, fetch=fetch)
+    prices.refresh_game("26DEC04SASDAL")
+    ro = dash_data.connect_ro(db)
+    try:
+        rows = live_view.props(ro, prices)
+        assert {r["stat"] for r in rows} == {"double_double", "points"}
+        assert all(r["player"] == "Victor Wembanyama" and r["photo"] for r in rows)
+        assert live_view.player_image_url(ro, pid, prices).endswith("VWEMBANYAMA1.webp")
+    finally:
+        ro.close()

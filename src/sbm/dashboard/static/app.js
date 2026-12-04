@@ -95,7 +95,9 @@ function playerCards(props, statFilter, limit = 80) {
     if (statFilter !== "all" && p.stat !== statFilter) continue;
     const k = p.player_id || p.player;
     if (!by.has(k)) by.set(k, { p, lines: [] });
-    by.get(k).lines.push(p);
+    const c = by.get(k);
+    if ((!c.p.player && p.player) || (!c.p.photo && p.photo)) c.p = p;  // card header: the line with the most info
+    c.lines.push(p);
   }
   const g = Object.fromEntries((S.d.games || []).map((x) => [x.key, x]));
   const cards = [...by.values()].map(({ p, lines }) => {
@@ -124,7 +126,7 @@ function playerCards(props, statFilter, limit = 80) {
       const edge = l.edge != null && l.edge >= .03 ? `<div class="edge">Model ${pc(l.model)} · +${Math.round(l.edge * 100)}¢</div>` : "";
       return `<div class="ln ${cls}"><div class="l">${esc(label)}</div><div class="p">${esc(status)}</div>${edge}${prog}</div>`;
     }).join("");
-    return `<div class="player"><div class="hd">${photo(p)}<div class="who"><div class="name cond">${esc(p.player || "Unknown player")}</div>
+    return `<div class="player"><div class="hd">${photo(p)}<div class="who"><div class="name cond">${esc(p.player || "")}</div>
       <div class="meta">${esc((p.team || {}).name || "")} ${esc(opp)}${p.game_state === "live" && game ? ` · ${qtr(game)} ${esc(game.clock || "")}` : ""}</div></div>${now}</div>
       <div class="lines">${chips}</div></div>`;
   }).join("") || `<div class="empty">No player props here yet.</div>`;
@@ -531,7 +533,7 @@ async function load() {
 
 function goTab(t) {
   if (S.sheet) closeSheet(false);
-  S.tab = t; put("tab", S.tab); window.scrollTo(0, 0); render();
+  S.tab = t; put("tab", S.tab); render(); document.getElementById("scroller").scrollTop = 0;
 }
 document.querySelectorAll("nav button").forEach((b) => b.onclick = () => goTab(b.dataset.t));
 document.getElementById("sysBtn").onclick = () => S.d && openSheet("system");
@@ -555,3 +557,6 @@ window.addEventListener("resize", fitBars); window.addEventListener("orientation
 if ("ResizeObserver" in window) new ResizeObserver(fitBars).observe(document.querySelector("header"));
 render(); load(); fitBars();
 }
+
+// No pinch zoom (iOS ignores user-scalable=no in Safari); double-tap zoom is off via touch-action.
+["gesturestart", "gesturechange"].forEach((ev) => document.addEventListener(ev, (e) => e.preventDefault(), { passive: false }));
