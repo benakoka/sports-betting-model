@@ -1,0 +1,17 @@
+# Live game feed: scores, player box scores, play-by-play (Kalshi live data + ESPN check).
+# Runs next to sbm-logger and writes to the same SQLite file.
+#   sudo systemctl enable --now sbm-live && journalctl -u sbm-live -f
+[Unit]
+Description=Live game feed
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=sbm
+WorkingDirectory=/opt/sports-betting-model
+ExecStart=/opt/sports-betting-model/.venv/bin/sbm live run
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

@@ -96,7 +96,9 @@ src/sbm/
   venues/kalshi/     Kalshi adapter: auth, REST, websocket, payload parsing
   modeling/          prediction models and backtests (see NBA prediction model)
     nba/             NBA data loaders, features, pipeline, CLI
-deploy/              systemd unit for an always-on server
+  news/              news watcher (see below)
+  live/              live game feed: scores, box scores, play-by-play (see below)
+deploy/              systemd units for an always-on server
 ```
 
 **Adding a sport** = adding an entry to `sports.py` with the venue's series
@@ -239,3 +241,86 @@ Sport-neutral parts live in `src/sbm/modeling/`: price and fee maths
 (`backtest.py`), Kalshi history (`kalshi_history.py`) and storage
 (`store.py`). A sport adds a folder like `modeling/nba/` with its data
 loaders, features and pipeline.
+## News watcher
+
+`sbm news run` (systemd unit `sbm-news`) runs next to the logger and records
+NBA injury, lineup and reporter news into the same SQLite file, with two
+timestamps per row: when the source says it published (`ts_ms`) and when we
+first saw it (`detected_ms`). The goal is to measure whether Kalshi game and
+player prop prices reprice slowly after news. It never places orders.
+
+| Source | What | How fast |
+|---|---|---|
+| `injury_report` | Official NBA injury report PDF | New file every 15 min, fetched ~4 s after it lands |
+| `lineups` | nba.com starting lineups (expected, confirmed, inactive) | Polled every 10 s on game days, If-Modified-Since |
+| `rotowire` | RotoWire player news with structured injury status, read from nba.com/stats/fantasynews | Polled every 20 s |
+| `bluesky` | Reporter posts pushed live by Bluesky's Jetstream: Shams mirror, RotoWire NBA, Hoops Rumors, Scotto, Stein, Slater and others | About 1 s after the post |
+| `espn` | ESPN injuries feed | Polled every 30 s |
+| `realgm` | RealGM Wiretap RSS (trades, signings, longer injuries) | Polled every 60 s |
+
+Each change is one row in `news_events` (a status that didn't change is not
+repeated). The first run of a source stores its current state with
+`is_baseline=1`, which analysis skips. Free-text posts are tagged with the
+player and team they mention. `news_market_links` connects each event to the
+Kalshi markets of that game, and marks player props on the same player.
+
+```bash
+sbm news status            # per-source health and row counts
+sbm news recent -n 50      # latest events, with the source's publish-to-seen delay
+sbm news race --hours 168  # which source reported each player status first
+sbm news impact --hours 24 > impact.csv   # Kalshi mid moves around each event
+sbm news link --hours 72   # re-link events after new markets (props) are discovered
+```
+
+Not included: X (paid API, pay-per-use), Unabated / Tabs (paid Discord
+alerts), Reddit (needs OAuth), PrizePicks and Underdog (block scripts).
+`sbm news race` is how we decide whether a paid feed would be worth it.
+
+## Live game feed
+
+`sbm live run` (systemd unit `sbm-live`) records live scores, player box
+scores and play-by-play for every NBA game, from 20 minutes before tip until
+45 minutes after the final, into the same SQLite file. Every row carries the
+server receive time (`recv_ms`) so it lines up with the order book stream for
+in-game backtests. It never places orders.
+
+Sources:
+
+- **Kalshi live data** (the feed the Kalshi app shows; provider TXOdds). One
+  `GET /live_data/batch?include_player_stats=true` call per second covers every
+  live game: score, period, clock, possession, last play, and a full player box
+  score (points, rebounds, assists, 3s, steals, blocks, minutes, fouls, FG/FT).
+  Player ids are the same ids prop markets use (`custom_strike.basketball_player`),
+  so a stat line joins to its props with no name matching. When the last play
+  id changes, `/live_data/milestone/{id}/game_stats` returns the play-by-play.
+- **ESPN game summary** every 10 s, stored as source `espn`, as a cross-check.
+  Kalshi settles props on ESPN / league numbers, and ESPN picks up official
+  stat corrections that Kalshi's live box score may not (seen once in 588
+  settled props checked).
+
+| Table | Contents |
+|---|---|
+| `live_games` | One row per game (`game_key` = Kalshi key like `26DEC03UTAPOR`): latest score, period, clock, status |
+| `live_game_updates` | Every change of score / clock / status, per source |
+| `live_plays` | Play-by-play with the provider's timestamp (`wall_ms`) and ours (`recv_ms`) |
+| `live_player_stats` | Latest box score line per player, per source |
+| `live_stat_changes` | Every change of a player's stat, with receive time |
+| `live_players`, `live_teams` | Names, jersey, headshot and logo URLs from Kalshi |
+| `live_prop_lines` | Each prop market's player, stat and line (`YES` if stat >= line) |
+| `live_prop_progress` (view) | Each prop line next to the player's current stat |
+
+```bash
+sbm live status                    # feed health and row counts
+sbm live games                     # tracked games, score and clock
+sbm live box 26DEC03UTAPOR         # box score (--source espn for ESPN's)
+sbm live props 26DEC03UTAPOR       # every prop line vs the player's current stat
+sbm live latency --hours 24        # feed lag and how fast prices react to baskets
+sbm live run --track KXNBAGAME-26DEC03UTAPOR   # also backfill a game that just ended
+```
+
+**Speed matters more than anything here.** Kalshi's moneyline finishes most of
+its reaction to a made basket within 1 to 2 seconds of the provider's own
+timestamp for the play (measured on two games' trades, Dec 2026). A free feed
+that reaches us a few seconds later is fine for showing the game, but a
+strategy can't assume it sees plays before the market does. `sbm live latency`
+measures this on our own data.
