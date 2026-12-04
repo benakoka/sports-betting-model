@@ -15,7 +15,7 @@ inaccurate. This is the answer. No trading behaviour was changed.
 * A cap **is** a crude guard against a different kind of error: broken
   inputs. That's what tonight's big gaps mostly are. Live, they are more than
   twice as common as in the backtest and almost all point the same way. They
-  trace to tonight's injury/lineup inputs, which make starters look like bench
+  trace to tonight's injury/lineup inputs, which cut starters' minutes (healthy scratches counted as returning players; fixed in PR 20)
   players.
 * As a guard, the per-market cap leaks. It blocks a player's 20+ rung and
   then bets his 15+ rung, which rests on the same wrong projection. 6 of the 7
