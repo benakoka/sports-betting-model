@@ -268,8 +268,8 @@ class LiveMarketData(DbMarketData):
         b = super().book(ticker)
         if b is not None and self.now_ms - b.ts_ms < 120_000:
             return b
-        if b is not None and not self._has_recent_trades(ticker, b.ts_ms):
-            return b  # quiet market, the logged book is still right
+        if b is not None and self._logger_alive() and not self._has_recent_trades(ticker, b.ts_ms):
+            return b  # quiet market and the logger is up: the logged book is still right
         hit = self._book_cache.get(ticker)
         if hit and time.monotonic() - hit[0] < 15:
             return hit[1]
@@ -282,8 +282,23 @@ class LiveMarketData(DbMarketData):
         self._book_cache[ticker] = (time.monotonic(), book)
         return book
 
+    def _logger_alive(self) -> bool:
+        """The logger's heartbeat is recent, so its books are current."""
+        if getattr(self, "_alive_at", None) == self.now_ms:
+            return self._alive
+        try:
+            row = self.con.execute("SELECT MAX(updated_ms) FROM collector_status").fetchone()
+            self._alive = bool(row and row[0] and self.now_ms - row[0] < 180_000)
+        except sqlite3.OperationalError:
+            self._alive = False
+        self._alive_at = self.now_ms
+        return self._alive
+
     def quote(self, ticker: str) -> tuple[float | None, float | None] | None:
-        q = super().quote(ticker)
+        if not self._logger_alive():
+            q = None
+        else:
+            q = super().quote(ticker)
         if q is not None:
             return q
         series = ticker.split("-", 1)[0]
