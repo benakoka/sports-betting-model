@@ -59,7 +59,10 @@ class Dataset:
 
 def build_dataset(seasons: list[int] | None = None, *, with_kalshi: bool = True,
                   with_espn_odds: bool = True, cfg: Fm.FeatureConfig | None = None,
-                  kalshi_rps: float = 4.0) -> Dataset:
+                  kalshi_rps: float = 4.0, kalshi_prices: bool = True) -> Dataset:
+    """kalshi_prices=False still maps games to Kalshi tickers (one cheap API
+    listing) but skips the ~40 min price-history download that only the
+    backtest needs."""
     seasons = seasons or list(range(FIRST_SEASON, D.current_season() + 1))
     games = D.load_games(seasons)
     upcoming = D.load_upcoming()
@@ -76,6 +79,7 @@ def build_dataset(seasons: list[int] | None = None, *, with_kalshi: bool = True,
         from .. import kalshi_history as KH
         allg = feats[["game_id", "date", "home_id", "away_id", "tip_utc"]]
         km = D.kalshi_game_markets(allg)
+    if with_kalshi and kalshi_prices:
         done = km[km.game_id.notna() & (km.tip_utc < pd.Timestamp.now(tz="UTC"))]
         candles = KH.sync_candles(done, dict(zip(done.ticker, done.tip_utc)), rps=kalshi_rps)
         kp = MK.kalshi_prices(km, candles)
@@ -277,10 +281,10 @@ def missing_recent_results(ds: Dataset) -> int:
     return int((ds.upcoming.tip_utc < now - pd.Timedelta(hours=4)).sum())
 
 
-def predict_upcoming(ds: Dataset, days_ahead: int = 2) -> pd.DataFrame:
+def predict_upcoming(ds: Dataset, days_ahead: float = 2, now: pd.Timestamp | None = None) -> pd.DataFrame:
     model, features = fit_production(ds)
     up = ds.upcoming.copy()
-    now = pd.Timestamp.now(tz="UTC")
+    now = now if now is not None else pd.Timestamp.now(tz="UTC")
     up = up[(up.tip_utc > now - pd.Timedelta(hours=1)) & (up.tip_utc < now + pd.Timedelta(days=days_ahead))]
     up = up.dropna(subset=features)
     if up.empty:

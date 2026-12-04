@@ -27,7 +27,7 @@ def run_model_command(args, settings) -> int:
         return 0
 
     if args.model_cmd == "predict":
-        ds = pipeline.build_dataset(seasons=None, with_kalshi=True)
+        ds = pipeline.build_dataset(seasons=None, with_kalshi=True, kalshi_prices=False)
         stale = pipeline.missing_recent_results(ds)
         if stale:
             print(f"WARNING: {stale} finished games have no box score yet (the hoopR mirror lags "

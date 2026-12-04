@@ -1,0 +1,243 @@
+"""Paper-trading view for the phone app.
+
+The paper engine (`sbm paper run`, service sbm-paper) owns these tables in the
+shared database; the dashboard only reads them:
+
+  paper_accounts   id, name, start_cash, cash, status running|paused|archived,
+                   realized_pnl, fees_paid, halt_reason, settings_json, created_ms, updated_ms
+  paper_positions  id, account_id, ticker, event_ticker, game_key, market_kind, strategy,
+                   order_type, player_id, player_name, title, side, count, avg_price, model_p,
+                   opened_ms, status open|settled|closed, mark_price, closed_ms, payout,
+                   pnl, result, fees
+  paper_trades     id, account_id, ts_ms, ticker, ..., side, action, count, price, fee,
+                   model_p, market_p, edge, strategy, order_type, reason
+  paper_equity     account_id, ts_ms, cash, positions_value, equity
+  paper_log        id, account_id, ts_ms, level info|skip|warn, strategy, ticker, message
+
+The one thing the dashboard writes is data/paper_control.json, which the
+engine re-reads every cycle: {"account_id", "status": "paused"|"running"} to
+pause or resume, or {"reset": true, "start_cash": 100} to start a fresh account.
+Every table is optional so the app works before the engine exists.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+from pathlib import Path
+
+from . import data
+from .teams import team_info
+
+CONTROL_FILE = "paper_control.json"
+STRATEGY_LABEL = {"game_model": "Game winner model", "prop_model": "Player prop model",
+                  "inprop_model": "In-game prop model"}
+
+
+def _rows(con: sqlite3.Connection, sql: str, params: tuple = ()) -> list[dict]:
+    return [dict(r) for r in con.execute(sql, params)]
+
+
+def _cols(con: sqlite3.Connection, table: str) -> set[str]:
+    return data.columns(con, table) if data.table_exists(con, table) else set()
+
+
+def _account(con: sqlite3.Connection) -> dict | None:
+    cols = _cols(con, "paper_accounts")
+    if not cols:
+        return None
+    where = "WHERE COALESCE(status, '') != 'archived'" if "status" in cols else ""
+    rows = _rows(con, f"SELECT * FROM paper_accounts {where} ORDER BY id DESC LIMIT 1")
+    return rows[0] if rows else None
+
+
+def _decorate(p: dict, games: dict[str, dict]) -> dict:
+    """Add what the UI needs to draw a bet: picture, game state, plain title."""
+    g = games.get(p.get("game_key") or "") or {}
+    out = dict(p)
+    out["strategy_label"] = STRATEGY_LABEL.get(p.get("strategy") or "", p.get("strategy") or "")
+    out["game_state"] = g.get("state")
+    out["game_label"] = None
+    if g:
+        a, h = g["away"]["team"], g["home"]["team"]
+        out["game_label"] = f"{a.get('name', a.get('code'))} at {h.get('name', h.get('code'))}"
+        out["score"] = g.get("score")
+        out["period"], out["clock"], out["tip_ms"] = g.get("period"), g.get("clock"), g.get("tip_ms")
+    # A game bet's ticker ends in the team it backs; a prop shows the player.
+    team = None
+    tk = p.get("ticker") or ""
+    if (p.get("market_kind") or "").startswith("game") or tk.startswith("KXNBAGAME-"):
+        team = team_info(tk.rsplit("-", 1)[-1])
+    out["team"] = team
+    pid, name = p.get("player_id"), p.get("player_name")
+    out["photo"] = (f"/img/player/{pid}.png?i={''.join(w[0] for w in (name or '').split()[:2]).upper()}"
+                    if pid else None)
+    out["initials"] = "".join(w[0] for w in (name or "").replace(".", " ").split()[:2]).upper()
+    if team and (p.get("market_kind") or "game").startswith("game"):
+        # "Cavaliers to win" reads better than the engine's "CLE to win".
+        out["title"] = f"{team['name']} to win" if (p.get("side") or "yes") == "yes" else f"{team['name']} to lose"
+    if not out.get("title"):
+        out["title"] = name or (team or {}).get("name") or tk
+    return out
+
+
+def view(con: sqlite3.Connection, data_dir: Path, games: list[dict] | None = None) -> dict:
+    """Everything the Bets tab shows, in one payload."""
+    acct = _account(con)
+    control = read_control(data_dir)
+    if not acct:
+        return {"exists": False, "control": control}
+    aid = acct["id"]
+    by_key = {g["key"]: g for g in (games or [])}
+
+    positions: list[dict] = []
+    if _cols(con, "paper_positions"):
+        positions = _rows(con, "SELECT * FROM paper_positions WHERE account_id=? ORDER BY COALESCE(closed_ms, opened_ms) DESC", (aid,))
+    open_ = [_decorate(p, by_key) for p in positions if (p.get("status") or "open") == "open"]
+    done = [_decorate(p, by_key) for p in positions if (p.get("status") or "open") != "open"]
+
+    for p in open_:
+        mark = p.get("mark_price")
+        cost = (p.get("avg_price") or 0) * (p.get("count") or 0)
+        p["cost"] = round(cost, 2)
+        p["value"] = round(mark * (p.get("count") or 0), 2) if mark is not None else None
+        p["unrealized"] = round(p["value"] - cost - (p.get("fees") or 0), 2) if p["value"] is not None else None
+        p["to_win"] = round((1 - (p.get("avg_price") or 0)) * (p.get("count") or 0), 2)
+
+    equity: list[list] = []
+    if _cols(con, "paper_equity"):
+        pts = con.execute("SELECT ts_ms, equity FROM paper_equity WHERE account_id=? ORDER BY ts_ms", (aid,)).fetchall()
+        step = max(1, len(pts) // 240)  # at most ~240 points for the chart
+        equity = [[r[0], round(r[1], 2)] for r in pts[::step]]
+        if pts and (not equity or equity[-1][0] != pts[-1][0]):
+            equity.append([pts[-1][0], round(pts[-1][1], 2)])
+
+    trades: list[dict] = []
+    if _cols(con, "paper_trades"):
+        trades = [_decorate(t, by_key) for t in _rows(
+            con, "SELECT * FROM paper_trades WHERE account_id=? ORDER BY ts_ms DESC LIMIT 100", (aid,))]
+
+    # Resting (maker) orders: cash is set aside for them until they fill or expire.
+    orders: list[dict] = []
+    if _cols(con, "paper_orders"):
+        orders = [_decorate(o, by_key) for o in _rows(
+            con, "SELECT * FROM paper_orders WHERE account_id=? AND status='resting' ORDER BY ts_ms DESC LIMIT 50", (aid,))]
+        for o in orders:
+            o["left"] = max(0, (o.get("count") or 0) - (o.get("filled") or 0))
+            o["reserved"] = round(o["left"] * (o.get("price") or 0), 2)
+
+    log: list[dict] = []
+    if _cols(con, "paper_log"):
+        log = _rows(con, "SELECT * FROM paper_log WHERE account_id=? ORDER BY ts_ms DESC, id DESC LIMIT 60", (aid,))
+
+    open_value = sum((p["value"] if p["value"] is not None else p["cost"]) for p in open_)
+    reserved = round(sum(o["reserved"] for o in orders), 2)
+    cash = acct.get("cash") or 0
+    # The engine's own equity snapshot is authoritative (it knows whether cash
+    # already excludes money held for resting orders); fall back to our sum.
+    eq = round(cash + open_value + reserved, 2)
+    if equity and acct.get("updated_ms") and equity[-1][0] >= (acct["updated_ms"] - 5 * 60_000):
+        eq = equity[-1][1]
+    start = acct.get("start_cash") or 0
+    wins = sum(1 for p in done if _won(p))
+    losses = sum(1 for p in done if _lost(p))
+    staked = sum((p.get("avg_price") or 0) * (p.get("count") or 0) for p in done)
+    realized = acct.get("realized_pnl")
+    if realized is None:
+        realized = round(sum(p.get("pnl") or 0 for p in done), 2)
+    settings = None
+    try:
+        settings = json.loads(acct.get("settings_json") or "null")
+    except (TypeError, ValueError):
+        settings = None
+
+    status = acct.get("status") or "running"
+    # The engine applies a pause on its next cycle; show the request at once.
+    pending = None
+    if control and control.get("updated_ms", 0) > (acct.get("updated_ms") or 0):
+        if control.get("reset"):
+            pending = "reset"
+        elif control.get("status") in ("paused", "running") and control["status"] != status:
+            pending = control["status"]
+
+    return {
+        "exists": True,
+        "account": {
+            "id": aid, "name": acct.get("name"), "status": status, "pending": pending,
+            "halt_reason": acct.get("halt_reason"), "activity": acct.get("activity"), "start_cash": start, "cash": round(cash, 2),
+            "equity": eq, "pnl": round(eq - start, 2), "pnl_pct": round((eq - start) / start, 4) if start else None,
+            "realized_pnl": round(realized, 2), "fees_paid": round(acct.get("fees_paid") or 0, 2),
+            "open_value": round(open_value, 2), "reserved": reserved, "created_ms": acct.get("created_ms"),
+            "updated_ms": acct.get("updated_ms"), "settings": settings,
+        },
+        "stats": {
+            "open": len(open_), "settled": len(done), "wins": wins, "losses": losses,
+            "win_rate": round(wins / (wins + losses), 3) if wins + losses else None,
+            "roi": round(sum(p.get("pnl") or 0 for p in done) / staked, 4) if staked else None,
+            "by_strategy": _by_strategy(done),
+        },
+        "equity": equity, "open": open_, "orders": orders, "settled": done[:100], "trades": trades, "log": log,
+        "control": control,
+    }
+
+
+def alerts(v: dict, now: int) -> list[dict]:
+    """Problems worth turning the status pill yellow for."""
+    a = v.get("account") if v.get("exists") else None
+    if not a or a["status"] != "running" or not a.get("updated_ms"):
+        return []
+    mins = (now - a["updated_ms"]) / 60_000
+    if mins > 10:
+        return [{"level": "warn", "text": f"Paper bot hasn't updated in {mins:.0f} min."}]
+    return []
+
+
+def _won(p: dict) -> bool:
+    """Kalshi's result decides (settle_value: what our side paid per contract);
+    a bet sold early counts by its profit."""
+    sv = p.get("settle_value")
+    return sv >= 1 if sv is not None and p.get("status") == "settled" else (p.get("pnl") or 0) > 0
+
+
+def _lost(p: dict) -> bool:
+    sv = p.get("settle_value")
+    return sv <= 0 if sv is not None and p.get("status") == "settled" else (p.get("pnl") or 0) < 0
+
+
+def _by_strategy(done: list[dict]) -> list[dict]:
+    out: dict[str, dict] = {}
+    for p in done:
+        s = out.setdefault(p.get("strategy") or "other", {"strategy": p.get("strategy") or "other",
+                                                            "label": p.get("strategy_label") or "Other",
+                                                            "bets": 0, "pnl": 0.0, "wins": 0})
+        s["bets"] += 1
+        s["pnl"] = round(s["pnl"] + (p.get("pnl") or 0), 2)
+        s["wins"] += 1 if _won(p) else 0
+    return sorted(out.values(), key=lambda s: -s["bets"])
+
+
+def read_control(data_dir: Path) -> dict | None:
+    try:
+        return json.loads((Path(data_dir) / CONTROL_FILE).read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def write_control(data_dir: Path, action: str, account_id: int | None, start_cash: float = 100.0) -> dict:
+    """Pause, resume or reset; the engine picks it up on its next cycle."""
+    now = data.now_ms()
+    if action in ("pause", "resume"):
+        body = {"account_id": account_id, "status": "paused" if action == "pause" else "running",
+                "updated_ms": now}
+    elif action == "reset":
+        if not (1 <= start_cash <= 100_000):
+            raise ValueError("start_cash out of range")
+        body = {"account_id": account_id, "reset": True, "start_cash": float(start_cash), "updated_ms": now}
+    else:
+        raise ValueError("unknown action")
+    path = Path(data_dir) / CONTROL_FILE
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(body))
+    os.replace(tmp, path)
+    return body

@@ -11,6 +11,7 @@ dependencies = [
     "httpx>=0.27",
     "websockets>=14",
     "cryptography>=42",
+    "pdfplumber>=0.11",  # official NBA injury report PDFs
 ]
 
 [project.optional-dependencies]
@@ -28,3 +29,6 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+
+[tool.setuptools.package-data]
+sbm = ["dashboard/static/*"]

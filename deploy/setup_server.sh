@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # One-time (and re-runnable) setup for the sbm server. Run as root on the server:
 #   bash setup_server.sh /root/sbm.tar.gz
-# Idempotent: re-running with a new tarball updates the code and restarts the
-# logger, keeping data/ and .env.
+# Idempotent: re-running with a new tarball updates the code and restarts only
+# the services whose code changed (SBM_RESTART=all forces all), keeping data/ and .env.
 set -euo pipefail
 TARBALL="${1:-/root/sbm.tar.gz}"
 APP=/opt/sports-betting-model
@@ -46,6 +46,23 @@ id sbm >/dev/null 2>&1 || useradd --system --create-home --home-dir /home/sbm --
 mkdir -p "$APP"
 tmp=$(mktemp -d)
 tar -xzf "$TARBALL" -C "$tmp"
+# Which files does this deploy change? Byte compare (git archive resets mtimes).
+# A dashboard-only change must not restart the logger: every restart drops a
+# few seconds of order book stream, which can't be fetched again later.
+command -v rsync >/dev/null || apt-get install -y -q rsync
+diff_ok=1
+items=$(rsync -ainc --delete --exclude data/ --exclude .env --exclude .venv/ "$tmp/sports-betting-model/" "$APP/") || diff_ok=0
+changed=$(printf '%s\n' "$items" | awk 'NF {print $2}' | grep -Ev '/$|__pycache__|\.egg-info/|^build/' || true)
+if [ "$diff_ok" = 0 ] || [ ! -d "$APP/src" ] || [ "${SBM_RESTART:-}" = all ]; then
+  RESTART="sbm-logger sbm-news sbm-live sbm-dashboard sbm-paper"
+elif [ -z "$changed" ]; then
+  RESTART=""
+elif [ "$(printf '%s\n' "$changed" | grep -Evc '^(src/sbm/dashboard/|tests/|docs/|[^/]*\.md$)' || true)" = 0 ]; then
+  RESTART="sbm-dashboard"
+else
+  RESTART="sbm-logger sbm-news sbm-live sbm-dashboard sbm-paper"
+fi
+echo "changed files: $(printf '%s\n' "$changed" | grep -c . || true); restarting: ${RESTART:-nothing}"
 # Replace code, keep data/ , .env and .venv
 rsync -a --delete --exclude data/ --exclude .env --exclude .venv/ "$tmp/sports-betting-model/" "$APP/" 2>/dev/null || {
   apt-get install -y -q rsync
@@ -60,13 +77,18 @@ chown -R sbm:sbm "$APP"
 echo "== python env"
 sudo -u sbm python3 -m venv "$APP/.venv"
 sudo -u sbm "$APP/.venv/bin/pip" install -q --upgrade pip
-sudo -u sbm "$APP/.venv/bin/pip" install -q "$APP"
+# [model] adds numpy/pandas/scikit-learn for the prediction models the paper trader runs.
+sudo -u sbm "$APP/.venv/bin/pip" install -q "$APP[model]"
 
-echo "== systemd service"
+echo "== systemd services"
 cp "$APP/deploy/sbm-logger.service" /etc/systemd/system/sbm-logger.service
+cp "$APP/deploy/sbm-news.service" /etc/systemd/system/sbm-news.service
+cp "$APP/deploy/sbm-dashboard.service" /etc/systemd/system/sbm-dashboard.service
+cp "$APP/deploy/sbm-live.service" /etc/systemd/system/sbm-live.service
+cp "$APP/deploy/sbm-paper.service" /etc/systemd/system/sbm-paper.service
 systemctl daemon-reload
-systemctl enable sbm-logger
-systemctl restart sbm-logger
+systemctl enable sbm-logger sbm-news sbm-live sbm-dashboard sbm-paper
+[ -n "$RESTART" ] && systemctl restart $RESTART
 
 echo "== Kalshi reachability from this server"
 curl -s -o /dev/null -w "exchange/status HTTP %{http_code}\n" https://external-api.kalshi.com/trade-api/v2/exchange/status || true
@@ -74,4 +96,13 @@ curl -s -o /dev/null -w "exchange/status HTTP %{http_code}\n" https://external-a
 sleep 20
 systemctl --no-pager status sbm-logger | head -15
 journalctl -u sbm-logger --no-pager -n 30
+systemctl --no-pager status sbm-news | head -10
+sudo -u sbm bash -c "cd $APP && .venv/bin/sbm news status"
+systemctl --no-pager status sbm-live | head -10
+echo "== ESPN game summary reachability (live feed cross-check)"
+curl -s -o /dev/null -w "espn scoreboard HTTP %{http_code}\n" https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard || true
+sudo -u sbm bash -c "cd $APP && .venv/bin/sbm live status"
+systemctl --no-pager status sbm-paper | head -10
+sudo -u sbm bash -c "cd $APP && .venv/bin/sbm paper status | head -30" || true
+curl -s -o /dev/null -w "dashboard HTTP %{http_code}\n" http://127.0.0.1:8080/api/health || true
 echo "== done"
