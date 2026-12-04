@@ -45,6 +45,14 @@ class SizingRules:
     team_gap_alarm: float = 0.20
     team_gap_level: float = 0.15
     team_gap_min_markets: int = 20
+    # Learning bets (Ben, 2026-12-04): spots that pass every check but whose edge
+    # after fees is between learn_min_edge and min_edge get a tiny fixed bet,
+    # recorded under "<strategy>_learn" so the main record stays clean. They
+    # exist to collect real fills and outcomes for tuning the blend and edge bar.
+    learn: bool = True
+    learn_min_edge: float = 0.0
+    learn_stake: float = 0.25         # $ per learning bet (at least one contract)
+    learn_max_open_frac: float = 0.10  # of equity, all open learning bets together
     # The game-winner model lost to Kalshi's price in the backtest (blend weight
     # ~0.07 vs the closing line, taker about -5% after fees), so it gets far less
     # trust: a 10% weight needs a 30c+ gap to clear a 3c edge, beyond max_edge,
