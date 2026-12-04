@@ -202,20 +202,32 @@ function betWhen(b) {
   if (b.game_state === "final") return "Game over · settling";
   return b.tip_ms ? `${day(b.tip_ms)} · ${time(b.tip_ms)}` : "";
 }
+// "Jalen Johnson 15+ points" bet on NO reads as "Jalen Johnson under 15 points".
+function betTitle(b) {
+  const t = b.title || b.player_name || b.ticker || "";
+  if ((b.side || "yes") === "no") { const m = t.match(/^(.*?)\s+(\d+)\+\s+(.+)$/); if (m) return `${m[1]} under ${m[2]} ${m[3]}`; }
+  return t;
+}
+// What the bet cost (price x contracts + Kalshi fee) and what it makes if it hits ($1 a contract, minus the bet).
+const betCost = (b) => (b.avg_price || 0) * (b.count || 0) + (b.fees || 0);
+function money(bet, win, betLabel = "Bet") {
+  return `<div class="money"><div><small>${betLabel}</small><b class="num">${usd(bet)}</b></div><i>→</i><div><small>Wins if it hits</small><b class="num up">+${usd(win)}</b></div></div>`;
+}
 function openBet(b) {
-  const pnl = b.unrealized;
+  const bet = betCost(b), win = (b.count || 0) - bet;
+  const now = b.value != null ? ` · worth ${usd(b.value)} now` : "";
   return `<button class="bet" ${b.game_key ? `data-game="${esc(b.game_key)}"` : ""}>${betPic(b)}<div class="what">
-      <div class="t">${esc(b.title)}</div>
-      <div class="d">${esc((b.side || "yes").toUpperCase())} · ${b.count} at ${cents(b.avg_price)} · ${betWhen(b)}</div>
-      <div class="d sm">${esc(b.strategy_label || "")}${b.model_p != null ? ` · model ${pc(b.model_p)}` : ""}${b.mark_price != null ? ` · sells for ${cents(b.mark_price)} now` : ""}</div></div>
-    <div class="amt"><b class="num ${tone(pnl)}">${pnl == null ? usd(b.cost) : susd(pnl)}</b><small>to win ${usd(b.to_win)}</small></div></button>`;
+      <div class="t">${esc(betTitle(b))}</div>
+      ${money(bet, win)}
+      <div class="d">${betWhen(b)}</div>
+      <div class="d sm">${esc((b.side || "yes").toUpperCase())} · ${b.count} at ${cents(b.avg_price)}${b.model_p != null ? ` · model ${pc(b.model_p)}` : ""}${now}</div></div></button>`;
 }
 function doneBet(b) {
   // Kalshi's result decides Won/Lost (settle_value is what our side paid per contract).
   const sv = b.settle_value, won = sv != null ? sv >= 1 : (b.pnl || 0) > 0, lost = sv != null ? sv <= 0 : (b.pnl || 0) < 0;
   const tag = b.status === "closed" ? `<span class="st">Sold</span>` : won ? `<span class="st good">Won</span>` : lost ? `<span class="st bad">Lost</span>` : sv != null ? `<span class="st">Paid ${cents(sv)}</span>` : `<span class="st">Push</span>`;
-  return `<div class="bet">${betPic(b, 40)}<div class="what"><div class="t">${esc(b.title)} ${tag}</div>
-      <div class="d">${esc((b.side || "yes").toUpperCase())} · ${b.count} at ${cents(b.avg_price)} · ${b.closed_ms ? ago(b.closed_ms) : ""}</div></div>
+  return `<div class="bet">${betPic(b, 40)}<div class="what"><div class="t">${esc(betTitle(b))} ${tag}</div>
+      <div class="d">Bet ${usd(betCost(b))}${b.closed_ms ? ` · ${ago(b.closed_ms)}` : ""}</div></div>
     <div class="amt"><b class="num ${tone(b.pnl)}">${susd(b.pnl)}</b></div></div>`;
 }
 function equityChart(pts, start) {
@@ -262,10 +274,11 @@ function viewBets(d) {
     <div><b class="num ${tone(st.roi)}">${st.roi != null ? (st.roi >= 0 ? "+" : "−") + Math.abs(st.roi * 100).toFixed(1) + "%" : "–"}</b><span>Return (ROI)</span></div>
     <div><b class="num">${usd(a.fees_paid)}</b><span>Kalshi fees</span></div></div>`;
   if ((pp.orders || []).length) h += `<h2>Waiting to fill <span class="count">${pp.orders.length}</span></h2>` + pp.orders.map((o) => `<div class="bet">${betPic(o, 40)}<div class="what">
-      <div class="t">${esc(o.title || o.player_name || o.ticker)}</div>
-      <div class="d">${esc((o.side || "yes").toUpperCase())} · ${o.left} at ${cents(o.price)} or better${o.filled ? ` · ${o.filled} filled` : ""}${o.expires_ms ? ` · ends ${esc(time(o.expires_ms))}` : ""}</div>
-      ${o.reason ? `<div class="d sm">${esc(o.reason)}</div>` : ""}</div><div class="amt"><b class="num">${usd(o.reserved)}</b><small>set aside</small></div></div>`).join("");
-  h += `<h2>Open bets <span class="count">${pp.open.length}</span></h2>` + (pp.open.map(openBet).join("") || `<div class="empty">No open bets. The bot bets when the model beats Kalshi's price by enough to cover fees.</div>`);
+      <div class="t">${esc(betTitle(o))}</div>
+      ${money(o.reserved, Math.max(0, o.left - o.reserved), "Will bet")}
+      <div class="d sm">Waiting for ${cents(o.price)} or better${o.filled ? ` · ${o.filled} filled` : ""}${o.expires_ms ? ` · gives up ${esc(time(o.expires_ms))}` : ""}</div></div></div>`).join("");
+  const totBet = pp.open.reduce((x, b) => x + betCost(b), 0);
+  h += `<h2>Open bets <span class="count">${pp.open.length}</span></h2>` + (pp.open.length > 1 ? `<div class="small mut" style="margin:-4px 2px 10px">${usd(totBet)} bet in total</div>` : "") + (pp.open.map(openBet).join("") || `<div class="empty">No open bets. The bot bets when the model beats Kalshi's price by enough to cover fees.</div>`);
   if (pp.settled.length) h += `<h2>Settled <span class="count">${pp.settled.length}</span></h2>` + pp.settled.slice(0, S.allSettled ? 100 : 8).map(doneBet).join("") +
     (pp.settled.length > 8 ? `<div class="toggle"><button id="moreSettled">${S.allSettled ? "Show fewer" : `Show all ${pp.settled.length}`}</button></div>` : "");
   if (st.by_strategy && st.by_strategy.length) h += `<h2>By strategy</h2><div class="box">${st.by_strategy.map((x) => `<div class="row"><span>${esc(x.label)} <span class="mut small">· ${x.bets} bet${x.bets === 1 ? "" : "s"}, ${x.wins} won</span></span><b class="num ${tone(x.pnl)}">${susd(x.pnl)}</b></div>`).join("")}</div>`;
@@ -509,26 +522,34 @@ function render() {
   if (S.sheet) renderSheet();
 }
 
-let timer = null, loading = false;
+let timer = null, inflight = null, fails = 0;
+// Refresh /api/app. A newer call cancels an older one, so a request iOS froze
+// while the app was in the background can't block (or fail) the refresh you
+// get on coming back. One failed refresh is retried after 3 s; "Offline" only
+// shows after two in a row, or when what's on screen is over 2 minutes old.
 async function load() {
   clearTimeout(timer);
-  if (loading) return;  // the running load reschedules itself
-  loading = true;
-  // A dead mobile connection can hang a fetch for minutes; give up after 15 s.
+  if (inflight) inflight.abort();
   const ac = typeof AbortController === "function" ? new AbortController() : null;
-  const kill = ac && setTimeout(() => ac.abort(), 15000);
+  const me = (inflight = ac || {}), kill = ac && setTimeout(() => ac.abort("timeout"), 15000);
+  let failed = false;
   try {
     const r = await fetch("/api/app", { cache: "no-store", signal: ac && ac.signal });
     if (r.status === 401) { location.replace("/"); return; }
     if (!r.ok) throw new Error(r.status >= 500 ? "server error " + r.status : "HTTP " + r.status);
-    S.d = await r.json(); S.at = Date.now(); S.err = null;
+    const d = await r.json();
+    if (inflight !== me) return;  // superseded by a newer refresh
+    S.d = d; S.at = Date.now(); S.err = null; fails = 0;
   } catch (e) {
-    S.err = e.name === "AbortError" ? "timed out" : /fetch|load failed|network/i.test(String(e.message)) ? "no connection" : String(e.message || e);
-  } finally { clearTimeout(kill); loading = false; }
+    if (inflight !== me) return;  // cancelled on purpose by a newer refresh
+    failed = true; fails += 1;
+    const why = e.name === "AbortError" ? "timed out" : /fetch|load failed|network/i.test(String(e.message)) ? "no connection" : String(e.message || e);
+    if (fails >= 2 || !S.d || Date.now() - (S.at || 0) > 120000) S.err = why;
+  } finally { clearTimeout(kill); if (inflight === me) inflight = null; }
   render();
   if (S.sheet === "game" && S.openGame) { const og = S.d && S.d.games.find((x) => x.key === S.openGame); if (og && og.state === "live") loadDetail(S.openGame); }
   const live = S.d && S.d.games.some((g) => g.state === "live");
-  timer = setTimeout(() => { if (!document.hidden) load(); }, live ? 10000 : 30000);
+  timer = setTimeout(() => { if (!document.hidden) load(); }, failed ? 3000 : live ? 10000 : 30000);
 }
 
 function goTab(t) {
@@ -545,6 +566,7 @@ document.addEventListener("click", (e) => {
   const g = e.target.closest("[data-game]"); if (g) { const inSheet = !!e.target.closest("#sheet"); openSheet("game", g.dataset.game); if (inSheet) document.getElementById("sheet").scrollTop = 0; }
 });
 document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
+window.addEventListener("pageshow", (e) => { if (e.persisted) load(); });
 const saved = get("tab"); if (saved && VIEWS[saved]) S.tab = saved;
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
 // Keep content clear of the fixed top bars, whatever their height on this phone.
