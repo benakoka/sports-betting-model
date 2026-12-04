@@ -1,20 +1,33 @@
 # sports-betting-model
 
 The long-term goal is a system that trades sports markets automatically, with
-a dashboard to watch and control it. This first piece is the **market data
-logger**: it records Kalshi NBA order books and trades so we can backtest
-strategies later, especially limit-order (maker) strategies.
+a dashboard to watch and control it. Two pieces exist so far:
+
+1. **Market data logger** (below): records Kalshi NBA order books and trades
+   so we can backtest strategies, especially limit-order (maker) strategies.
+2. **NBA prediction model** ([jump](#nba-prediction-model)): calibrated
+   win probabilities for every game, a walk-forward backtest against
+   sportsbook closing lines and Kalshi prices, and predictions written to the
+   logger's database. Results: [docs/nba_model_report.md](docs/nba_model_report.md).
+3. **NBA player prop model** ([jump](#nba-player-props)): P(stat >= N) for
+   every Kalshi player prop, backtested against Kalshi's prices. Results:
+   [docs/nba_props_report.md](docs/nba_props_report.md).
 
 Why we need our own logger: Kalshi keeps past trades and price candles, but
 not past order book depth. Without recorded books there's no honest way to
 test whether a resting limit order would have filled.
 
-There is **no order placement code** in this repo yet.
+There is **no order placement code** in this repo.
 
 ## What it records
 
-For every NBA moneyline, spread and total market whose game is within the
-next 48 hours (or finished less than 6 hours ago):
+For every NBA moneyline, spread, total and player prop market (points,
+rebounds, assists, threes, points+rebounds+assists, steals, blocks,
+double-double, triple-double) whose game is within the next 48 hours (or
+finished less than 6 hours ago). Props add roughly 500-900 markets per game
+night on top of ~190 game markets, so expect several times the disk use;
+`SBM_MARKET_KINDS` limits what is logged, e.g. `SBM_MARKET_KINDS=game,spread,total`
+to go back to game markets only, or `game,prop_*`.
 
 | Table | Contents |
 |---|---|
@@ -81,6 +94,8 @@ src/sbm/
   collector.py       the logger loop (discovery, stream or poll, checkpoints)
   venues/base.py     Venue interface: everything venue-specific goes behind it
   venues/kalshi/     Kalshi adapter: auth, REST, websocket, payload parsing
+  modeling/          prediction models and backtests (see NBA prediction model)
+    nba/             NBA data loaders, features, pipeline, CLI
   news/              news watcher (see below)
   live/              live game feed: scores, box scores, play-by-play (see below)
 deploy/              systemd units for an always-on server
@@ -98,6 +113,167 @@ Vultr, roughly $5–10/month). Budget ~40 GB of disk: a test run wrote about
 25 MB per hour of live games in polling mode, and streaming writes more.
 `deploy/sbm-logger.service` runs it under systemd with automatic restarts.
 
+## Paper trading (fake money, real Kalshi prices)
+
+`sbm paper run` (systemd unit `sbm-paper`) runs a paper account that starts
+with $100 of fake money and "places" bets exactly as it would on Kalshi,
+without ever sending an order (it uses no API key).
+
+- **Prices**: taker orders walk the real order book (logged by `sbm-logger`,
+  or Kalshi's public REST API when a market isn't logged). Maker orders rest
+  at the best bid and fill only when Kalshi's real trade tape gets through the
+  queue that was ahead of them.
+- **Fees**: Kalshi's schedule: taker 0.07·C·P·(1−P); maker 0.0175·C·P·(1−P)
+  on game/spread/total series, nothing on props; rounded up to $0.0001 per
+  order. Nothing at settlement.
+- **Strategies**: `game_model` (pre-game win probability, `sbm model predict`)
+  and `prop_model` (`sbm model props-predict`). The service re-runs both on a
+  schedule. Bets go in from 3 h to 2 min before tip-off; resting orders are
+  pulled 1 min before tip.
+- **Sizing**: quarter Kelly on the edge after fees, with the model's
+  probability blended 50/50 with the market's; at most 5% of the bankroll per
+  bet, 15% per game, 60% open in total; minimum edge 3c per contract; one bet
+  per game (game model) or per player stat line (props); skips players the
+  news watcher lists as out/doubtful/questionable, and "edges" over 20 points
+  (usually news the model hasn't seen).
+- **Risk**: stops new bets for the day (Pacific time) after a 20% loss.
+- **Control**: the dashboard writes `data/paper_control.json`; from a shell,
+  `sbm paper pause|resume|reset --cash 100|status`.
+- **Replay**: `sbm paper replay --db COPY.sqlite3 --start T --end T` runs the
+  same engine over logged data, never seeing anything stamped after its clock.
+
+Backtests found no edge for either model against Kalshi, so expect this
+account to drift down by roughly the fees. It exists to measure that for real
+before any money goes in.
+
+## NBA prediction model
+
+`pip install -e '.[model]'` adds numpy, pandas, pyarrow and scikit-learn.
+
+```bash
+sbm model backtest            # download data, walk-forward backtest, write reports/
+sbm model predict --days 2    # probabilities for upcoming games -> model_predictions table
+```
+
+The first run downloads about 60 MB and takes ~45 minutes, mostly fetching
+Kalshi candles politely without an API key; later runs only fetch what's new.
+
+### What it predicts
+
+`P(home team wins)` for every game, plus the predicted margin and total
+implied by the team ratings. Moneyline is the main target; totals are
+evaluated too (see the report).
+
+### Data (all free, no accounts)
+
+| Source | What | Seasons |
+|---|---|---|
+| hoopR / sportsdataverse (ESPN data mirrored on GitHub) | team and player box scores, schedules | 2002 – today (lags ESPN ~1 day) |
+| SportsbookReview scrape in kyleskom/NBA-Machine-Learning-Sports-Betting | one book's closing moneyline and total | 2007-08 – Jan 2026 |
+| ESPN game pages (via hoopR raw JSON) | DraftKings open and close | most of 2025-26, 2026-27 |
+| Kalshi public API | 1-minute candles of both team markets, 3 h before tip; hourly since listing | Apr 2025 – today |
+
+### Model
+
+Features, all computed only from games that finished before the one being
+predicted (`modeling/nba/features.py`, tested in `tests/test_modeling.py`):
+
+- **Ratings**: margin-of-victory Elo, and opponent-adjusted offence, defence
+  and pace from a time-decayed ridge regression on points per 100
+  possessions (refit every day). Hyperparameters tuned on 2010–2017 only.
+- **Players**: each player's minutes and per-minute value (game score and
+  plus-minus, exponentially weighted, shrunk to replacement level). Team
+  strength = expected minutes x value for the recent rotation, and the
+  change when someone who usually plays didn't play the previous game.
+- **Schedule**: rest days, back-to-backs.
+
+A standardised logistic regression combines them. Gradient boosting was
+tried and was worse; with few strong features, the simple calibrated model
+wins. It's refit at the start of every month on all earlier games
+(walk-forward), and seasons 2025–2027 were held out until the design was
+fixed.
+
+### What the backtest says (honest version)
+
+**The model does not beat the closing line, and it doesn't have an edge on
+Kalshi.** Full numbers in [docs/nba_model_report.md](docs/nba_model_report.md);
+the headline:
+
+- Log loss, 2011–2024: model 0.607, sportsbook close 0.594. On the holdout
+  seasons (2024-25 to now) the gap is similar: 0.603 vs 0.583. Both are far
+  outside the noise.
+- Combining model and market: the model gets a weight of ~0.07 and the blend
+  is no better than the market alone. It adds no information the close
+  doesn't already have.
+- If the model knew who actually played (a stand-in for the final injury
+  report), it would close 40–50% of the gap. Injury news is the biggest
+  single thing the market knows that this model doesn't.
+- Kalshi prices 5 minutes before tip are slightly more accurate than the
+  sportsbook close, with a ~0.7 cent spread. Betting the model's
+  disagreements with Kalshi loses ~5% after fees as a taker; maker results
+  scatter around zero depending on fill assumptions, none significant.
+
+That's the expected result for a model built only from public box scores, and
+it's the baseline any future idea has to beat. Where an edge could plausibly
+come from, in order of promise:
+
+1. **Speed on injury news.** The tip-lineup experiment shows how much it
+   moves prices. A live feed of the official injury report (e.g. the
+   `nbainjuries` package, which parses NBA.com's PDFs), fed into the
+   availability features before Kalshi reprices.
+2. **Early prices.** Opening lines and Kalshi prices days before the game are
+   softer than the close. The logger is now recording that.
+3. **Maker execution.** Resting orders earn the spread instead of paying it,
+   but fills are adversely selected; the logged order books will tell us how
+   much.
+
+## NBA player props
+
+```bash
+sbm model props-backtest      # Kalshi prop markets + prices, walk-forward model, report
+sbm model props-predict       # price every open Kalshi prop -> prop_predictions table
+```
+
+The first backtest run downloads 1-minute candles for ~160k prop markets
+(about 2.5 hours without an API key, mostly last season's markets, which
+Kalshi serves one per request); later runs only fetch new markets.
+
+**Markets.** Kalshi lists one YES/NO market per player per threshold
+("Scoot Henderson: 30+ points"): points, rebounds, assists, threes,
+points+rebounds+assists, steals, blocks, double/triple-double, plus
+"protected" twins that barely trade. Thresholds sit on a fixed ladder, not at
+a sportsbook-style median. A player who never enters the game settles at a
+"fair price", so those markets are left out of scoring. Props are not on
+Kalshi's maker-fee list.
+
+**Model** (`modeling/nba/props.py`): expected minutes (gradient boosting on
+recent minutes, starts, rest, teammates who missed the last game), then a
+boosted Poisson model of the stat from projected minutes, recent per-minute
+rates, the opponent's allowance for that stat, pace and home/away, then a
+negative binomial around that mean (dispersion fitted per stat) for
+P(stat >= N). Refit monthly on all earlier player-games (2019 on).
+
+Tested and dropped because they didn't improve walk-forward log loss:
+sportsbook game spread/total, position-vs-defense, the share of each team's
+usual production that is missing, and a player's shrunk history vs the
+opponent (`add_matchup_features`, kept in the code for reference).
+
+**Result: no pre-game edge.** See [docs/nba_props_report.md](docs/nba_props_report.md).
+
+### Where predictions go
+
+`sbm model predict` appends to `model_predictions` in the logger's SQLite file
+(game, tip time, `p_home`, predicted margin and total, Kalshi event and market
+tickers, and the feature values), and `sbm model backtest` appends a summary to
+`model_runs`. The dashboard and bot read them next to the live order books.
+
+### Adding another sport
+
+Sport-neutral parts live in `src/sbm/modeling/`: price and fee maths
+(`odds.py`), ratings (`ratings.py`), metrics, walk-forward and bet simulation
+(`backtest.py`), Kalshi history (`kalshi_history.py`) and storage
+(`store.py`). A sport adds a folder like `modeling/nba/` with its data
+loaders, features and pipeline.
 ## Phone dashboard
 
 `sbm dashboard` serves a read-only phone web app (standard library only) that

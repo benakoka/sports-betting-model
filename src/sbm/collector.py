@@ -44,7 +44,7 @@ class Collector:
         self.s = settings
         self.venue = venue
         self.store = store
-        self.sports = get_sports(settings.sports)
+        self.sports = get_sports(settings.sports, settings.market_kinds)
         self.tracked: dict[str, Market] = {}
         self.mode = "stream" if venue.can_stream else "poll"
         self.stream = None

@@ -1,0 +1,139 @@
+import json
+import sqlite3
+
+import pytest
+
+from sbm.paper import fees as F
+from sbm.paper import schema
+from sbm.paper.engine import EngineConfig, PaperEngine
+from sbm.paper.fills import maker_progress, taker_fill
+from sbm.paper.market import Book, DbMarketData, Trade
+from sbm.paper.sizing import kelly_fraction
+
+T0 = 1_796_400_000_000  # 2026-12-04 ~10:40 UTC
+TIP = T0 + 2 * 3600_000
+EV = "KXNBAGAME-26DEC04SASDAL"
+HOME, AWAY = f"{EV}-DAL", f"{EV}-SAS"
+
+
+def test_fees_match_kalshi_formula():
+    # taker 0.07*C*P*(1-P), rounded up to $0.0001 per order
+    assert F.order_fee([(0.50, 10)], maker=False, maker_fee_series=True) == pytest.approx(0.175)
+    assert F.order_fee([(0.25, 6)], maker=True, maker_fee_series=True) == pytest.approx(0.0197)
+    assert F.order_fee([(0.25, 6)], maker=True, maker_fee_series=False) == 0.0  # props: no maker fee
+    assert F.order_fee([(0.10, 1)], maker=False, maker_fee_series=False) == pytest.approx(0.0063)
+    assert F.has_maker_fee("KXNBAGAME-26DEC04SASDAL-DAL") and not F.has_maker_fee("KXNBAPTS-X-Y-10")
+
+
+def test_taker_walks_offers_up_to_limit():
+    b = Book("T", T0, yes_bids=[(0.40, 100)], no_bids=[(0.55, 3), (0.54, 5), (0.50, 100)])
+    # YES offers: 0.45 x3, 0.46 x5, 0.50 x100
+    f = taker_fill(b, "yes", 10, limit=0.46)
+    assert f.levels == [(0.45, 3), (0.46, 5)] and f.count == 8
+    assert taker_fill(b, "yes", 10, limit=0.44).count == 0
+    f = taker_fill(b, "no", 4, limit=0.60)  # NO offers = 1 - YES bids
+    assert f.levels == [(0.60, 4)]
+
+
+def test_maker_fills_only_after_queue_ahead_trades():
+    trades = [Trade(T0 + 1, 0.40, 30, "no"), Trade(T0 + 2, 0.40, 15, "no"), Trade(T0 + 3, 0.41, 50, "yes")]
+    n, q, _ = maker_progress("yes", 0.40, 40, 10, trades)
+    assert n == 5 and q == 0  # 45 traded at our price, 40 were ahead of us
+    n, _, _ = maker_progress("yes", 0.40, 40, 10, [Trade(T0 + 1, 0.39, 1, "no")])
+    assert n == 10  # traded through our price: whole level gone
+    n, _, _ = maker_progress("no", 0.60, 0, 5, [Trade(T0 + 1, 0.40, 3, "yes")])
+    assert n == 3  # YES buyer at 40c is a NO seller at 60c
+
+
+def test_kelly():
+    assert kelly_fraction(0.5, 0.5) == 0
+    assert kelly_fraction(0.6, 0.5) == pytest.approx(0.2)
+
+
+def _db(tmp_path):
+    con = schema.connect(str(tmp_path / "db.sqlite3"))
+    from sbm.modeling import store
+    store.connect(str(tmp_path / "db.sqlite3")).close()
+    now = T0 - 60_000
+    for t, title in ((HOME, "Dallas wins"), (AWAY, "San Antonio wins")):
+        con.execute("INSERT INTO markets VALUES ('kalshi',?,'nba','KXNBAGAME',?,'game',?,NULL,NULL,NULL,"
+                    "'active','',NULL,NULL,NULL,NULL,'{}',?,?)", (t, EV, title, now, now))
+    # DAL YES: bid 30 / ask 32. SAS mirrors it.
+    _snap(con, HOME, now, [[0.30, 500]], [[0.68, 500]])
+    _snap(con, AWAY, now, [[0.68, 500]], [[0.30, 500]])
+    con.execute("INSERT INTO model_predictions (sport, model, model_version, game_id, tip_ms, home_team,"
+                " away_team, p_home, kalshi_event, kalshi_home_ticker, kalshi_away_ticker, created_ms)"
+                " VALUES ('nba','m','t','1',?,'DAL','SAS',?,?,?,?,?)", (TIP, 0.45, EV, HOME, AWAY, now))
+    return con
+
+
+def _snap(con, t, ts, yes, no):
+    con.execute("INSERT INTO book_snapshots (venue, ticker, ts_ms, source, best_yes_bid, best_yes_ask,"
+                " yes_bids_json, no_bids_json) VALUES ('kalshi',?,?,'rest',?,?,?,?)",
+                (t, ts, yes[0][0], round(1 - no[0][0], 2), json.dumps(yes), json.dumps(no)))
+
+
+def test_engine_buys_settles_and_pays(tmp_path):
+    con = _db(tmp_path)
+    eng = PaperEngine(con, DbMarketData(con), EngineConfig(strategies=("game_model",)))
+    eng.step(T0)
+    pos = con.execute("SELECT * FROM paper_positions").fetchall()
+    assert len(pos) == 1  # one bet per game, never both sides
+    p = pos[0]
+    assert p["ticker"] == HOME and p["side"] == "yes" and p["avg_price"] == pytest.approx(0.32)
+    acct = con.execute("SELECT * FROM paper_accounts").fetchone()
+    assert acct["cash"] == pytest.approx(100 - p["cost"] - p["fees"])
+    assert p["cost"] + p["fees"] <= 5.0 + 1e-9  # max 5% of bankroll per bet
+    # Settles YES: pays $1 a contract, no fee at settlement.
+    con.execute("INSERT INTO lifecycle (venue, ticker, ts_ms, event_type, raw_json) VALUES"
+                " ('kalshi',?,?,'determined',?)", (HOME, TIP + 3 * 3600_000,
+                                                   json.dumps({"result": "yes", "settlement_value": "1.0000"})))
+    eng.step(TIP + 3 * 3600_000 + 1000)
+    p = con.execute("SELECT * FROM paper_positions").fetchone()
+    assert p["status"] == "settled" and p["payout"] == p["count"]
+    assert p["pnl"] == pytest.approx(p["count"] - p["cost"] - p["fees"])
+    acct = con.execute("SELECT * FROM paper_accounts").fetchone()
+    assert acct["cash"] == pytest.approx(100 + p["pnl"])
+
+
+def test_no_bet_without_edge_and_activity_explains(tmp_path):
+    con = _db(tmp_path)
+    con.execute("UPDATE model_predictions SET p_home=0.31")
+    eng = PaperEngine(con, DbMarketData(con), EngineConfig(strategies=("game_model",)))
+    eng.step(T0)
+    assert con.execute("SELECT COUNT(*) FROM paper_orders").fetchone()[0] == 0
+    assert "edge bar" in con.execute("SELECT activity FROM paper_accounts").fetchone()[0]
+
+
+def test_no_bets_after_tipoff(tmp_path):
+    con = _db(tmp_path)
+    eng = PaperEngine(con, DbMarketData(con), EngineConfig(strategies=("game_model",)))
+    eng.step(TIP + 60_000)
+    assert con.execute("SELECT COUNT(*) FROM paper_orders").fetchone()[0] == 0
+
+
+def test_pause_and_reset_from_control_file(tmp_path):
+    con = _db(tmp_path)
+    ctl = tmp_path / "paper_control.json"
+    eng = PaperEngine(con, DbMarketData(con), EngineConfig(strategies=("game_model",), control_path=ctl))
+    ctl.write_text(json.dumps({"status": "paused", "updated_ms": T0}))
+    eng.step(T0)
+    assert con.execute("SELECT status FROM paper_accounts").fetchone()[0] == "paused"
+    assert con.execute("SELECT COUNT(*) FROM paper_orders").fetchone()[0] == 0
+    ctl.write_text(json.dumps({"reset": True, "start_cash": 250, "updated_ms": T0 + 1000}))
+    eng.step(T0 + 2000)
+    rows = con.execute("SELECT status, start_cash FROM paper_accounts ORDER BY id").fetchall()
+    assert [tuple(r) for r in rows] == [("archived", 100.0), ("running", 250.0)]
+    eng.step(T0 + 4000)  # the same reset file is not applied twice
+    assert con.execute("SELECT COUNT(*) FROM paper_accounts").fetchone()[0] == 2
+
+
+def test_daily_loss_limit_halts(tmp_path):
+    con = _db(tmp_path)
+    eng = PaperEngine(con, DbMarketData(con), EngineConfig(strategies=("game_model",)))
+    eng.step(T0 - 30 * 60_000)  # outside the window: no bet, records day-start equity
+    con.execute("UPDATE paper_accounts SET cash=70")
+    eng.step(T0)
+    acct = con.execute("SELECT * FROM paper_accounts").fetchone()
+    assert "Daily loss limit" in acct["halt_reason"]
+    assert con.execute("SELECT COUNT(*) FROM paper_orders").fetchone()[0] == 0

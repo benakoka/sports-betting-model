@@ -3,7 +3,13 @@
   sbm run [--duration SECONDS]   start the logger (Ctrl-C to stop)
   sbm status                     row counts and the logger's last heartbeat
   sbm markets                    markets the logger would track right now
+  sbm model backtest [--out DIR]  NBA walk-forward backtest + Markdown report
+  sbm model predict [--days N]    NBA win probabilities for upcoming games,
+                                  written to the logger database
   sbm dashboard [--host --port]  serve the phone dashboard (read-only)
+  sbm paper run                  paper trader: fake money, real Kalshi prices and fees
+  sbm paper status|pause|resume|reset [--cash N]
+  sbm paper replay --db COPY --start T --end T   run the paper trader over logged data
   sbm news run [--duration S]    start the news watcher (injury report, lineups, ESPN, Bluesky)
   sbm news status                news sources' health and row counts
   sbm news recent [-n N]         latest news events
@@ -66,7 +72,7 @@ async def _markets(settings: Settings) -> None:
     venue = KalshiVenue(settings)
     now = datetime.now(timezone.utc)
     try:
-        for sport in get_sports(settings.sports):
+        for sport in get_sports(settings.sports, settings.market_kinds):
             markets = await venue.discover_markets(sport)
             tracked = [m for m in markets if is_in_window(m, now, settings)]
             print(f"{sport.name}: {len(markets)} open markets, {len(tracked)} in the tracking window")
@@ -219,6 +225,25 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--duration", type=float, default=None, help="stop after N seconds")
     sub.add_parser("status", help="show row counts and heartbeat")
     sub.add_parser("markets", help="list markets in the tracking window")
+    model = sub.add_parser("model", help="NBA prediction model (needs the [model] extra)")
+    msub = model.add_subparsers(dest="model_cmd", required=True)
+    bt = msub.add_parser("backtest", help="walk-forward backtest and report")
+    bt.add_argument("--out", default="reports", help="directory for report.md / results.json")
+    bt.add_argument("--no-kalshi", action="store_true", help="skip Kalshi price history")
+    pr = msub.add_parser("predict", help="predict upcoming games and store them")
+    pr.add_argument("--days", type=float, default=2.0, help="how far ahead to predict")
+    pr.add_argument("--no-store", action="store_true", help="print only")
+    pbt = msub.add_parser("props-backtest", help="player prop model: walk-forward backtest vs Kalshi")
+    pbt.add_argument("--out", default="reports", help="directory for the report")
+    pbt.add_argument("--stats", default="points,rebounds,assists,threes,pra")
+    pbt.add_argument("--no-oracle", action="store_true", help="skip the lineup-aware comparison run")
+    pbt.add_argument("--rps", type=float, default=8.0, help="Kalshi requests/s for price history")
+    ppr = msub.add_parser("props-predict", help="price open Kalshi player props and store them")
+    ppr.add_argument("--stats", default="points,rebounds,assists,threes,pra")
+    ppr.add_argument("--days", type=float, default=2.0)
+    ppr.add_argument("--no-store", action="store_true", help="print only")
+    from .paper.cli import add_parser as _paper_parser
+    _paper_parser(sub)
     dash = sub.add_parser("dashboard", help="serve the phone dashboard")
     dash.add_argument("--host", default=None, help="default SBM_DASH_HOST or 127.0.0.1")
     dash.add_argument("--port", type=int, default=None, help="default SBM_DASH_PORT or 8080")
@@ -266,6 +291,12 @@ def main(argv: list[str] | None = None) -> int:
         store.close()
     elif args.cmd == "markets":
         asyncio.run(_markets(settings))
+    elif args.cmd == "model":
+        from .modeling.nba.cli import run_model_command
+        return run_model_command(args, settings)
+    elif args.cmd == "paper":
+        from .paper.cli import run as paper_run
+        return paper_run(args, settings)
     elif args.cmd == "dashboard":
         from .dashboard import data as dash_data
         from .dashboard.server import serve, serve_demo

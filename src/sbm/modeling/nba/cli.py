@@ -1,0 +1,85 @@
+"""`sbm model ...` subcommands."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from .. import store
+from ..report import report_markdown
+from . import pipeline
+
+
+def run_model_command(args, settings) -> int:
+    if args.model_cmd == "backtest":
+        ds = pipeline.build_dataset(with_kalshi=not args.no_kalshi)
+        result = pipeline.backtest(ds)
+        out = Path(args.out)
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "nba_backtest.json").write_text(json.dumps(result, indent=2, default=float))
+        md = report_markdown(result)
+        (out / "nba_backtest.md").write_text(md)
+        print(md)
+        con = store.connect(settings.db_path)
+        store.write_run(con, "nba", pipeline.MODEL_NAME, pipeline.MODEL_VERSION, "backtest",
+                        {k: result[k] for k in ("pooled_dev", "pooled_holdout", "blend")})
+        con.close()
+        return 0
+
+    if args.model_cmd == "predict":
+        ds = pipeline.build_dataset(seasons=None, with_kalshi=True, kalshi_prices=False)
+        stale = pipeline.missing_recent_results(ds)
+        if stale:
+            print(f"WARNING: {stale} finished games have no box score yet (the hoopR mirror lags "
+                  "ESPN by about a day); ratings don't include them.")
+        preds = pipeline.predict_upcoming(ds, days_ahead=args.days)
+        if preds.empty:
+            print("no upcoming games in the window")
+            return 0
+        preds["home"] = preds.home_id.map(_abbr(ds))
+        preds["away"] = preds.away_id.map(_abbr(ds))
+        for r in preds.itertuples():
+            print(f"{r.tip_utc:%Y-%m-%d %H:%MZ}  {r.away:>4} @ {r.home:<4}  P(home) {r.p_home:.3f}  "
+                  f"margin {r.pred_margin:+.1f}  {getattr(r, 'kalshi_event', '') or ''}")
+        if not args.no_store:
+            con = store.connect(settings.db_path)
+            n = store.write_predictions(con, "nba", pipeline.MODEL_NAME, pipeline.MODEL_VERSION, preds)
+            con.close()
+            print(f"stored {n} predictions in {settings.db_path}")
+        return 0
+    if args.model_cmd == "props-backtest":
+        from . import prop_backtest as PB
+
+        stats = [x.strip() for x in args.stats.split(",") if x.strip()]
+        res = PB.full_run(stats, oracle=not args.no_oracle, rps=args.rps)
+        out = Path(args.out)
+        out.mkdir(parents=True, exist_ok=True)
+        md = PB.report_markdown(res)
+        (out / "nba_props_backtest.md").write_text(md)
+        print(md)
+        return 0
+
+    if args.model_cmd == "props-predict":
+        from . import prop_pipeline as PP
+        from .props import MODEL_NAME as PROP_MODEL, MODEL_VERSION as PROP_VERSION
+
+        stats = [x.strip() for x in args.stats.split(",") if x.strip()]
+        preds = PP.predict_open_props(stats, days_ahead=args.days)
+        if preds.empty:
+            print("no open prop markets for upcoming games")
+            return 0
+        for r in preds.sort_values(["tip_utc", "ticker"]).itertuples():
+            print(f"{r.tip_utc:%Y-%m-%d %H:%MZ}  {r.player_name:<24} {r.stat:<8} {int(r.threshold):>3}+  "
+                  f"proj {r.mu:5.1f} in {r.min_pred:4.1f} min  P(yes) {r.p_yes:.3f}  {r.ticker}")
+        if not args.no_store:
+            con = store.connect(settings.db_path)
+            n = store.write_prop_predictions(con, "nba", PROP_MODEL, PROP_VERSION, preds)
+            con.close()
+            print(f"stored {n} prop predictions in {settings.db_path}")
+        return 0
+    return 1
+
+
+def _abbr(ds) -> dict:
+    from .data import KALSHI_CODE_TO_ESPN_ID
+    return {v: k for k, v in KALSHI_CODE_TO_ESPN_ID.items()}
