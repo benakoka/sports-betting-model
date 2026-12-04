@@ -88,7 +88,7 @@ def attach_prices(rows: pd.DataFrame, candles: pd.DataFrame, minutes_before: flo
     px = px[px.staleness_min <= max_stale_min]
     px = px.rename(columns={"yes_bid": f"bid_{tag}", "yes_ask": f"ask_{tag}",
                             "staleness_min": f"stale_{tag}"})
-    out = rows.merge(px, left_on="ticker", right_index=True, how="left")
+    out = rows.merge(px.astype(float), left_on="ticker", right_index=True, how="left")
     bid, ask = out[f"bid_{tag}"], out[f"ask_{tag}"]
     good = (bid > 0) & (ask < 1) & (ask > bid)
     out[f"mid_{tag}"] = ((bid + ask) / 2).where(good)

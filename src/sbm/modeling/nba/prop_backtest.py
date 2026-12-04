@@ -64,7 +64,9 @@ def blend(rows: pd.DataFrame, p_market: str, p_model: str) -> dict:
     from sklearn.linear_model import LogisticRegression
 
     d = rows.dropna(subset=[p_market, p_model]).copy()
-    d["_m"], d["_p"] = logit(d[p_market].clip(1e-4, 1 - 1e-4)), logit(d[p_model].clip(1e-4, 1 - 1e-4))
+    pm_ = d[p_market].astype(float).clip(1e-4, 1 - 1e-4)
+    pp_ = d[p_model].astype(float).clip(1e-4, 1 - 1e-4)
+    d["_m"], d["_p"] = logit(pm_.values), logit(pp_.values)
     tr, te = d[d.season.isin(DESIGN)], d[d.season.isin(HOLDOUT)]
     if len(tr) < 500 or len(te) < 100:
         return {}
@@ -197,6 +199,9 @@ def full_run(stats: list[str], *, oracle: bool = True, rps: float = 8.0) -> dict
         orc = P.walk_forward_probs(feat, rows, stats, oracle=True)
         rows["p_oracle"] = orc.p_model
     rows = rows.dropna(subset=["p_model"])
+    for c in ("p_model", "p_oracle", "mu"):
+        if c in rows:
+            rows[c] = rows[c].astype(float)
     res = run(rows, candles)
     res["n_markets_listed"] = len(mk)
     return res
