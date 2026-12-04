@@ -85,6 +85,7 @@ function gameCard(g) {
     <div class="say"><span>${esc(verdict(g))}</span><b>Details ›</b></div></button>`;
 }
 
+const STAT_ORDER = { points: 0, rebounds: 1, assists: 2, threes: 3, pra: 4, steals: 5, blocks: 6, double_double: 7, triple_double: 8 };
 // One card per player, lines for the chosen stat (or each stat's main line).
 function playerCards(props, statFilter, limit = 80) {
   const by = new Map();
@@ -104,7 +105,7 @@ function playerCards(props, statFilter, limit = 80) {
       }
       lines = [...best.values()];
     }
-    lines.sort((a, b) => a.stat.localeCompare(b.stat) || a.line - b.line);
+    lines.sort((a, b) => (STAT_ORDER[a.stat] ?? 9) - (STAT_ORDER[b.stat] ?? 9) || a.line - b.line);
     return { p, lines, game: g[p.game_key] };
   });
   const rank = { live: 0, pre: 1, final: 2 };
@@ -117,7 +118,7 @@ function playerCards(props, statFilter, limit = 80) {
       const fin = l.game_state === "final", cls = l.hit ? "hit" : fin && l.hit === false ? "miss" : "";
       const prog = l.current != null && l.line && !l.hit && l.game_state === "live" ? `<span class="bar" style="width:${Math.min(100, (l.current / l.line) * 100)}%"></span>` : "";
       const label = l.stat.endsWith("double") ? l.stat_label : `${l.line}+ ${l.stat_label}`;
-      const status = l.current != null && l.game_state !== "pre" && !l.stat.endsWith("double") ? `${l.current} of ${l.line}` : `Kalshi ${pc(l.chance)}`;
+      const status = l.current != null && l.game_state !== "pre" && !l.stat.endsWith("double") ? `${l.current} of ${l.line}${l.game_state === "live" && !l.hit && l.chance != null ? ` · ${pc(l.chance)}` : ""}` : `Kalshi ${pc(l.chance)}`;
       const edge = l.edge != null && l.edge >= .03 ? `<div class="edge">Model ${pc(l.model)} · +${Math.round(l.edge * 100)}¢</div>` : "";
       return `<div class="ln ${cls}"><div class="l">${esc(label)}</div><div class="p">${esc(status)}</div>${edge}${prog}</div>`;
     }).join("");
@@ -137,7 +138,7 @@ function newsCard(n) {
   return `<div class="news">${logo(t, 40)}<div style="flex:1">
     <div class="row" style="justify-content:flex-start;gap:8px;flex-wrap:wrap"><span class="h">${esc(n.player || n.team || "")}</span>${n.status ? `<span class="st ${stClass(n.status)}">${esc(n.status)}</span>` : ""}</div>
     <div>${esc(n.headline || "")}</div>
-    <div class="d">${n.prev_status ? `Was ${esc(n.prev_status)} · ` : ""}${esc(n.source || "")} · ${ago(n.detected_ms || n.ts_ms)}${link}</div></div></div>`;
+    <div class="d">${n.prev_status && String(n.prev_status).toLowerCase() !== String(n.status || "").toLowerCase() ? `Was ${esc(String(n.prev_status).toLowerCase())} · ` : ""}${esc(srcName(n.source))} · ${ago(n.detected_ms || n.ts_ms)}${link}</div></div></div>`;
 }
 
 // ---------- tabs ----------
@@ -178,7 +179,7 @@ function viewPlayers(d) {
     ${playerCards(props, S.stat)}`;
 }
 function viewNews(d) {
-  return d.news.length ? d.news.map(newsCard).join("") : `<div class="empty">No injury or lineup news yet.</div>`;
+  return d.news.length ? `<div style="height:8px"></div>` + d.news.map(newsCard).join("") : `<div class="empty">No injury or lineup news yet.</div>`;
 }
 
 
@@ -197,7 +198,7 @@ function openBet(b) {
   return `<button class="bet" ${b.game_key ? `data-game="${esc(b.game_key)}"` : ""}>${betPic(b)}<div class="what">
       <div class="t">${esc(b.title)}</div>
       <div class="d">${esc((b.side || "yes").toUpperCase())} · ${b.count} at ${cents(b.avg_price)} · ${betWhen(b)}</div>
-      <div class="d sm">${esc(b.strategy_label || "")}${b.model_p != null ? ` · model ${pc(b.model_p)}` : ""}${b.mark_price != null ? ` · now ${cents(b.mark_price)}` : ""}</div></div>
+      <div class="d sm">${esc(b.strategy_label || "")}${b.model_p != null ? ` · model ${pc(b.model_p)}` : ""}${b.mark_price != null ? ` · sells for ${cents(b.mark_price)} now` : ""}</div></div>
     <div class="amt"><b class="num ${tone(pnl)}">${pnl == null ? usd(b.cost) : susd(pnl)}</b><small>to win ${usd(b.to_win)}</small></div></button>`;
 }
 function doneBet(b) {
@@ -244,18 +245,22 @@ function viewBets(d) {
   const wl = st.wins + st.losses;
   h += `<div class="stats">
     <div><b class="num">${usd(a.cash)}</b><span>Cash</span></div>
-    <div><b class="num">${usd(a.open_value)}</b><span>In open bets</span></div>
+    <div><b class="num">${usd(a.open_value)}</b><span>Bets, if sold now</span></div>
     <div><b class="num">${wl ? `${st.wins}–${st.losses}` : "–"}</b><span>Won–lost</span></div>
     <div><b class="num">${st.win_rate != null ? Math.round(st.win_rate * 100) + "%" : "–"}</b><span>Win rate</span></div>
     <div><b class="num ${tone(st.roi)}">${st.roi != null ? (st.roi >= 0 ? "+" : "−") + Math.abs(st.roi * 100).toFixed(1) + "%" : "–"}</b><span>Return (ROI)</span></div>
     <div><b class="num">${usd(a.fees_paid)}</b><span>Kalshi fees</span></div></div>`;
+  if ((pp.orders || []).length) h += `<h2>Waiting to fill <span class="count">${pp.orders.length}</span></h2>` + pp.orders.map((o) => `<div class="bet">${betPic(o, 40)}<div class="what">
+      <div class="t">${esc(o.title || o.player_name || o.ticker)}</div>
+      <div class="d">${esc((o.side || "yes").toUpperCase())} · ${o.left} at ${cents(o.price)} or better${o.filled ? ` · ${o.filled} filled` : ""}${o.expires_ms ? ` · ends ${esc(time(o.expires_ms))}` : ""}</div>
+      ${o.reason ? `<div class="d sm">${esc(o.reason)}</div>` : ""}</div><div class="amt"><b class="num">${usd(o.reserved)}</b><small>set aside</small></div></div>`).join("");
   h += `<h2>Open bets <span class="count">${pp.open.length}</span></h2>` + (pp.open.map(openBet).join("") || `<div class="empty">No open bets. The bot bets when the model beats Kalshi's price by enough to cover fees.</div>`);
   if (pp.settled.length) h += `<h2>Settled <span class="count">${pp.settled.length}</span></h2>` + pp.settled.slice(0, S.allSettled ? 100 : 8).map(doneBet).join("") +
     (pp.settled.length > 8 ? `<div class="toggle"><button id="moreSettled">${S.allSettled ? "Show fewer" : `Show all ${pp.settled.length}`}</button></div>` : "");
   if (st.by_strategy && st.by_strategy.length) h += `<h2>By strategy</h2><div class="box">${st.by_strategy.map((x) => `<div class="row"><span>${esc(x.label)} <span class="mut small">· ${x.bets} bet${x.bets === 1 ? "" : "s"}, ${x.wins} won</span></span><b class="num ${tone(x.pnl)}">${susd(x.pnl)}</b></div>`).join("")}</div>`;
   if (pp.log.length) h += `<h2>What the bot is doing</h2><div class="box log">${pp.log.slice(0, S.allLog ? 60 : 8).map((l) => `<div class="lg ${esc(l.level)}"><i></i><div><div>${esc(l.message)}</div><div class="mut small">${ago(l.ts_ms)}</div></div></div>`).join("")}
     ${pp.log.length > 8 ? `<div class="toggle"><button id="moreLog">${S.allLog ? "Show less" : "Show more"}</button></div>` : ""}</div>`;
-  const SL = { game_model: "Game model", prop_model: "Prop model", inprop_model: "In-game props" };
+  const SL = { game_model: "Game winner model", prop_model: "Player prop model", inprop_model: "In-game prop model" };
   const nice = (v) => typeof v === "number" && v < 1 && v > 0 ? Math.round(v * 1000) / 10 + "%" : Array.isArray(v) ? v.map((x) => SL[x] || x).join(", ") : typeof v === "object" && v ? JSON.stringify(v) : String(v);
   const rules = a.settings && typeof a.settings === "object" ? Object.entries(a.settings).map(([k, v]) => `<div class="row small"><span class="mut">${esc(k.replace(/_pct$/, "").replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()))}</span><span style="text-align:right">${esc(nice(v))}</span></div>`).join("") : "";
   h += `<h2>Account</h2><div class="box">${rules}<div class="row small"><span class="mut">Started with</span><span>${usd(a.start_cash)}</span></div>
@@ -343,11 +348,10 @@ function playsTab(g, det) {
 function boxTab(team, det) {
   const ps = det.box[team.code] || [], t = det.totals[team.code];
   if (!ps.length) return `<div class="empty">Box score appears once the game starts.</div>`;
-  const pct = (a, b) => b ? (100 * a / b).toFixed(1) + "%" : "–";
+  const pct = (a, b) => b ? Math.round(100 * a / b) + "%" : "–";
   const cell = (v, k, cls = "") => `<div><div class="v ${cls}${String(v).includes("/") ? " frac" : ""}">${esc(v)}</div><div class="k">${k}</div></div>`;
   let h = `<div class="teamrow">${logo(team, 52)}<div style="flex:1"><div class="bxname">${esc(team.name)}</div><div class="statgrid">
-    ${cell(`${t.fgm}/${t.fga}`, "FG")}${cell(`${t.threes}/${t.threes_att}`, "3PT")}${cell(t.ftm, "FTM")}${cell(t.turnovers, "TO")}${cell(t.rebounds, "REB")}${cell(t.assists, "AST")}
-    <div class="k">${pct(t.fgm, t.fga)}</div><div class="k">${pct(t.threes, t.threes_att)}</div></div></div></div>`;
+    ${cell(t.points, "PTS")}${cell(t.rebounds, "REB")}${cell(t.assists, "AST")}${cell(t.turnovers, "TO")}${cell(`${t.fgm}/${t.fga}`, "FG " + pct(t.fgm, t.fga))}${cell(`${t.threes}/${t.threes_att}`, "3PT " + pct(t.threes, t.threes_att))}</div></div></div>`;
   for (const p of ps) {
     const dnp = !p.minutes;
     h += `<div class="teamrow${dnp ? " dnp" : ""}">${photo({ ...p, team }, 52)}<div style="flex:1">
@@ -400,10 +404,11 @@ async function loadDetail(key) {
     if (r.ok && S.openGame === key) { S.detail = await r.json(); renderSheet(); }
   } catch { /* keep what we have */ }
 }
+function srcName(s) { return { kalshi: "Kalshi", espn: "ESPN", nba_injury_report: "NBA injury report" }[s] || String(s || "").replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()); }
 function systemSheet() {
   const hl = S.d.health, lg = hl.logger, st = hl.storage, g = st.growth;
-  const feeds = (hl.live_feed || []).map((f) => `<div class="row"><span class="mut">${esc(f.source)}</span><span style="color:${f.last_error && (!f.last_ok_ms || f.last_error_ms > f.last_ok_ms) ? "var(--bad)" : "var(--good)"}">${f.last_ok_ms ? "OK · " + ago(f.last_ok_ms) : "waiting"}</span></div>`).join("");
-  const news = (hl.news_sources || []).map((s) => `<div class="row"><span class="mut">${esc(s.source)}</span><span style="color:${s.last_error && (!s.last_ok_ms || (s.last_error_ms || 0) > s.last_ok_ms) ? "var(--bad)" : "var(--good)"}">${s.last_ok_ms ? ago(s.last_ok_ms) : "waiting"}</span></div>`).join("");
+  const feeds = (hl.live_feed || []).map((f) => `<div class="row"><span class="mut">${esc(srcName(f.source))}</span><span style="color:${f.last_error && (!f.last_ok_ms || f.last_error_ms > f.last_ok_ms) ? "var(--bad)" : "var(--good)"}">${f.last_ok_ms ? "OK · " + ago(f.last_ok_ms) : "waiting"}</span></div>`).join("");
+  const news = (hl.news_sources || []).map((s) => `<div class="row"><span class="mut">${esc(srcName(s.source))}</span><span style="color:${s.last_error && (!s.last_ok_ms || (s.last_error_ms || 0) > s.last_ok_ms) ? "var(--bad)" : "var(--good)"}">${s.last_ok_ms ? ago(s.last_ok_ms) : "waiting"}</span></div>`).join("");
   const pp = hl.prop_prices || {}, pa = S.d.paper && S.d.paper.exists ? S.d.paper.account : null;
   return `<h1 style="margin:6px 0 14px">System</h1>
     ${hl.alerts.map((a) => `<div class="alert ${a.level}">${esc(a.text)}</div>`).join("")}
@@ -417,7 +422,8 @@ function systemSheet() {
       ${g ? `<div class="row"><span class="mut">Growing</span><span>${(g.bytes_per_hour / 1048576).toFixed(0)} MB an hour</span></div>` : ""}</div>
     ${news ? `<div class="box"><b>News sources</b>${news}</div>` : ""}
     ${hl.kalshi_key_expires_ms ? `<div class="box"><div class="row"><b>Kalshi location check</b><span>Renew by ${new Date(hl.kalshi_key_expires_ms).toLocaleDateString([], { month: "short", day: "numeric" })}</span></div></div>` : ""}
-    <div class="box"><div class="row"><b>Paper betting bot</b><span style="color:${pa ? (pa.status === "paused" ? "var(--warn)" : "var(--good)") : "var(--mut)"}">${pa ? (pa.status === "paused" ? "Paused" : "Running") : "Not started"}</span></div>
+    <div class="box"><div class="row"><b>Paper betting bot</b>${(() => { const stale = pa && pa.status !== "paused" && pa.updated_ms && Date.now() - pa.updated_ms > 10 * 60e3;
+        return `<span style="color:${!pa ? "var(--mut)" : stale ? "var(--bad)" : pa.status === "paused" ? "var(--warn)" : "var(--good)"}">${!pa ? "Not started" : stale ? "Not responding" : pa.status === "paused" ? "Paused" : "Running"}</span>`; })()}</div>
       ${pa ? `<div class="row"><span class="mut">Last update</span><span>${ago(pa.updated_ms)}</span></div>` : ""}
       <p class="mut small" style="margin:8px 0 0">Bets fake money only. The Kalshi key is read-only, so nothing real can be bet.</p></div>
     <div class="box"><div class="row"><b>This phone</b><button class="btn" id="lockNow" style="width:auto;padding:8px 16px">Lock app</button></div>

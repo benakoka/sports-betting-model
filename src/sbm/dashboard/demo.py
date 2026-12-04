@@ -237,13 +237,22 @@ def _paper(con: sqlite3.Connection, games: list, prices: dict, now: int, rnd: ra
                     " price, fee, model_p, market_p, edge, strategy, order_type, reason) VALUES (1,?,?,?,?,?,?,'yes','buy',?,?,?,?,?,?,?,'taker',?)",
                     (p[11], p[0], p[1], p[2], p[4], p[5], p[8], p[9], p[18], p[10], p[9], round(p[10] - p[9], 3), p[3],
                      f"Model {round(p[10] * 100)}% vs Kalshi {round(p[9] * 100)}c"))
+    final = round(cash + sum(p[13] * p[8] for p in pos if p[12] == "open"), 2)
+    steps = 30 * 6
     eq = 100.0
-    for i in range(0, 31 * 6):
+    for i in range(steps):
         t = start + i * 10 * 60_000
-        if t > now:
-            break
-        eq += rnd.uniform(-.4, .42)
+        eq += rnd.uniform(-.4, .42) + (final - eq) / (steps - i)  # random walk that lands on today's value
         con.execute("INSERT INTO paper_equity VALUES (1, ?, ?, 0, ?)", (t, eq, round(eq, 2)))
+    con.execute("INSERT INTO paper_equity VALUES (1, ?, ?, 0, ?)", (now, cash, final))
+    con.execute("CREATE TABLE IF NOT EXISTS paper_orders (id INTEGER PRIMARY KEY, account_id INTEGER, ts_ms INTEGER, ticker TEXT, title TEXT,"
+                " side TEXT, order_type TEXT, price REAL, count INTEGER, filled INTEGER, status TEXT, status_reason TEXT, expires_ms INTEGER,"
+                " strategy TEXT, model_p REAL, market_p REAL, edge REAL, reason TEXT, game_key TEXT, market_kind TEXT, player_name TEXT)")
+    key, away, home = games[5][0], games[5][1], games[5][2]
+    con.execute("INSERT INTO paper_orders (account_id, ts_ms, ticker, title, side, order_type, price, count, filled, status, expires_ms,"
+                " strategy, model_p, market_p, edge, reason, game_key, market_kind) VALUES (1,?,?,?, 'yes','maker',.31,6,2,'resting',?,"
+                " 'game_model',.36,.33,.05,'Model 36% vs Kalshi 33c: bidding 31c',?,'game')",
+                (now - 15 * 60_000, f"KXNBAGAME-{key}-{away}", f"{away} to win", games[5][3], key))
     for i, (lvl, msg) in enumerate([
             ("info", "Bought 9 MIL/CLE home YES at 44c: model 51% vs 44c"),
             ("skip", "Skipped DAL at MIN: edge 1.2% is below 3%"),

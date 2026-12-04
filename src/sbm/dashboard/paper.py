@@ -31,7 +31,8 @@ from . import data
 from .teams import team_info
 
 CONTROL_FILE = "paper_control.json"
-STRATEGY_LABEL = {"game_model": "Game model", "prop_model": "Prop model", "inprop_model": "In-game props"}
+STRATEGY_LABEL = {"game_model": "Game winner model", "prop_model": "Player prop model",
+                  "inprop_model": "In-game prop model"}
 
 
 def _rows(con: sqlite3.Connection, sql: str, params: tuple = ()) -> list[dict]:
@@ -117,13 +118,27 @@ def view(con: sqlite3.Connection, data_dir: Path, games: list[dict] | None = Non
         trades = [_decorate(t, by_key) for t in _rows(
             con, "SELECT * FROM paper_trades WHERE account_id=? ORDER BY ts_ms DESC LIMIT 100", (aid,))]
 
+    # Resting (maker) orders: cash is set aside for them until they fill or expire.
+    orders: list[dict] = []
+    if _cols(con, "paper_orders"):
+        orders = [_decorate(o, by_key) for o in _rows(
+            con, "SELECT * FROM paper_orders WHERE account_id=? AND status='resting' ORDER BY ts_ms DESC LIMIT 50", (aid,))]
+        for o in orders:
+            o["left"] = max(0, (o.get("count") or 0) - (o.get("filled") or 0))
+            o["reserved"] = round(o["left"] * (o.get("price") or 0), 2)
+
     log: list[dict] = []
     if _cols(con, "paper_log"):
         log = _rows(con, "SELECT * FROM paper_log WHERE account_id=? ORDER BY ts_ms DESC, id DESC LIMIT 60", (aid,))
 
     open_value = sum((p["value"] if p["value"] is not None else p["cost"]) for p in open_)
+    reserved = round(sum(o["reserved"] for o in orders), 2)
     cash = acct.get("cash") or 0
-    eq = round(cash + open_value, 2)
+    # The engine's own equity snapshot is authoritative (it knows whether cash
+    # already excludes money held for resting orders); fall back to our sum.
+    eq = round(cash + open_value + reserved, 2)
+    if equity and acct.get("updated_ms") and equity[-1][0] >= (acct["updated_ms"] - 5 * 60_000):
+        eq = equity[-1][1]
     start = acct.get("start_cash") or 0
     wins = sum(1 for p in done if (p.get("pnl") or 0) > 0)
     losses = sum(1 for p in done if (p.get("pnl") or 0) < 0)
@@ -153,7 +168,7 @@ def view(con: sqlite3.Connection, data_dir: Path, games: list[dict] | None = Non
             "halt_reason": acct.get("halt_reason"), "start_cash": start, "cash": round(cash, 2),
             "equity": eq, "pnl": round(eq - start, 2), "pnl_pct": round((eq - start) / start, 4) if start else None,
             "realized_pnl": round(realized, 2), "fees_paid": round(acct.get("fees_paid") or 0, 2),
-            "open_value": round(open_value, 2), "created_ms": acct.get("created_ms"),
+            "open_value": round(open_value, 2), "reserved": reserved, "created_ms": acct.get("created_ms"),
             "updated_ms": acct.get("updated_ms"), "settings": settings,
         },
         "stats": {
@@ -162,9 +177,20 @@ def view(con: sqlite3.Connection, data_dir: Path, games: list[dict] | None = Non
             "roi": round(sum(p.get("pnl") or 0 for p in done) / staked, 4) if staked else None,
             "by_strategy": _by_strategy(done),
         },
-        "equity": equity, "open": open_, "settled": done[:100], "trades": trades, "log": log,
+        "equity": equity, "open": open_, "orders": orders, "settled": done[:100], "trades": trades, "log": log,
         "control": control,
     }
+
+
+def alerts(v: dict, now: int) -> list[dict]:
+    """Problems worth turning the status pill yellow for."""
+    a = v.get("account") if v.get("exists") else None
+    if not a or a["status"] != "running" or not a.get("updated_ms"):
+        return []
+    mins = (now - a["updated_ms"]) / 60_000
+    if mins > 10:
+        return [{"level": "warn", "text": f"Paper bot hasn't updated in {mins:.0f} min."}]
+    return []
 
 
 def _by_strategy(done: list[dict]) -> list[dict]:

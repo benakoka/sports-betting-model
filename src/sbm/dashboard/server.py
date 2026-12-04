@@ -98,13 +98,16 @@ class App:
                 return live_view.game_detail(con, (query.get("key") or [""])[0])
             if path == "/api/app":
                 games = live_view.board(con, self.sport)
+                health = self._health(con)
+                pv = paper.view(con, self.db_path.parent, games)
+                health["alerts"] += paper.alerts(pv, data.now_ms())
                 return {
                     "now_ms": data.now_ms(),
-                    "health": self._health(con),
+                    "health": health,
                     "games": games,
                     "props": live_view.props(con, self.prices, self.sport),
                     "news": data.news(con, self.sport, limit=40),
-                    "paper": paper.view(con, self.db_path.parent, games),
+                    "paper": pv,
                 }
             if path == "/api/paper":
                 return paper.view(con, self.db_path.parent, live_view.board(con, self.sport))

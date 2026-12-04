@@ -170,7 +170,7 @@ nav button.on { color: var(--ink); } nav button.on svg { color: var(--good); }
 .toggle button { font-size: 13px; color: var(--good); font-weight: 600; }
 .teamrow { display: flex; gap: 12px; align-items: flex-start; padding: 12px 0; border-bottom: 1px solid var(--line); }
 .statgrid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 2px 6px; flex: 1; }
-.statgrid .v { font-size: 22px; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.statgrid .v { font-size: 22px; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; height: 25px; display: flex; align-items: flex-end; white-space: nowrap; }
 .statgrid .k { font-size: 11px; color: var(--mut); letter-spacing: .02em; }
 .statgrid .neg { color: var(--bad); } .statgrid .pos { color: var(--good); }
 .bxname { font-size: 15px; margin-bottom: 4px; }
@@ -178,7 +178,7 @@ nav button.on { color: var(--ink); } nav button.on svg { color: var(--good); }
 .bxname span { color: var(--mut); }
 .dnp { opacity: .5; }
 .chips button { flex: none; }
-.statgrid .v.frac { font-size: 16px; }
+.statgrid .v.frac { font-size: 16px; padding-bottom: 2px; }
 @media (max-width: 380px) { .statgrid .v { font-size: 19px; } }
 
 body.noscroll { overflow: hidden; }
