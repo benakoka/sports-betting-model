@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <title>SBM</title>
+  <meta name="theme-color" content="#0a0f1a">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="SBM">
+  <link rel="apple-touch-icon" href="/icon-180.png">
+  <link rel="icon" href="/icon-192.png">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <style>
+    :root { color-scheme: dark; --bg: #0a0f1a; --ink: #eef2f8; --mut: #93a0b6; --key: rgba(255,255,255,.12);
+            --keyon: rgba(255,255,255,.32); --good: #3ee0a1; --bad: #ff6b6b; }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); }
+    body { font: 16px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, system-ui, sans-serif;
+           display: flex; flex-direction: column; align-items: center; justify-content: center;
+           padding: env(safe-area-inset-top, 0px) 16px env(safe-area-inset-bottom, 0px);
+           -webkit-user-select: none; user-select: none; overscroll-behavior: none; }
+    .lock { width: 22px; height: 22px; color: var(--mut); margin-bottom: 14px; }
+    h1 { font-size: 20px; font-weight: 500; margin: 0 0 6px; text-align: center; }
+    .msg { min-height: 22px; font-size: 14px; color: var(--mut); text-align: center; margin: 0 0 22px; }
+    .msg.bad { color: var(--bad); }
+    .dots { display: flex; gap: 22px; margin-bottom: 44px; }
+    .dots i { width: 13px; height: 13px; border-radius: 50%; border: 1.5px solid var(--ink); }
+    .dots i.on { background: var(--ink); }
+    .shake { animation: shake .4s; }
+    @keyframes shake { 20%, 60% { transform: translateX(-12px); } 40%, 80% { transform: translateX(12px); } }
+    .pad { display: grid; grid-template-columns: repeat(3, 78px); gap: 16px 26px; }
+    .pad button { width: 78px; height: 78px; border-radius: 50%; border: 0; background: var(--key); color: var(--ink);
+                  font: 400 34px/1 -apple-system, system-ui, sans-serif; cursor: pointer; display: flex;
+                  flex-direction: column; align-items: center; justify-content: center; touch-action: manipulation; }
+    .pad button small { font-size: 10px; letter-spacing: .18em; font-weight: 600; margin-top: 2px; }
+    .pad button:active { background: var(--keyon); }
+    .pad button.txt { background: none; font-size: 17px; }
+    .pad button:disabled { opacity: .35; }
+    .pad .sp { visibility: hidden; }
+  </style>
+</head>
+<body>
+  <svg class="lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
+  <h1 id="ttl">Enter PIN</h1>
+  <p class="msg" id="msg">&nbsp;</p>
+  <div class="dots" id="dots"></div>
+  <div class="pad" id="pad"></div>
+<script>
+"use strict";
+{
+  const LEN = 6, letters = ["", "", "ABC", "DEF", "GHI", "JKL", "MNO", "PQRS", "TUV", "WXYZ"];
+  let pin = "", mode = "login", first = "", busy = false, timer = null;
+  const $ = (id) => document.getElementById(id);
+  const dots = $("dots"), pad = $("pad");
+  for (let i = 0; i < LEN; i++) dots.appendChild(document.createElement("i"));
+  const keys = ["1","2","3","4","5","6","7","8","9","sp","0","del"];
+  for (const k of keys) {
+    const b = document.createElement("button");
+    if (k === "sp") b.className = "sp";
+    else if (k === "del") { b.className = "txt"; b.textContent = "Delete"; b.onclick = () => { pin = pin.slice(0, -1); draw(); }; }
+    else { b.innerHTML = `${k}<small>${letters[+k] || "&nbsp;"}</small>`; b.onclick = () => press(k); }
+    pad.appendChild(b);
+  }
+  document.addEventListener("keydown", (e) => {
+    if (/^[0-9]$/.test(e.key)) press(e.key);
+    else if (e.key === "Backspace") { pin = pin.slice(0, -1); draw(); }
+  });
+  function draw() { [...dots.children].forEach((d, i) => d.classList.toggle("on", i < pin.length)); }
+  function say(t, bad) { $("msg").textContent = t || " "; $("msg").className = "msg" + (bad ? " bad" : ""); }
+  function shake() { dots.classList.remove("shake"); void dots.offsetWidth; dots.classList.add("shake"); }
+  function lockPad(on) { pad.querySelectorAll("button").forEach((b) => b.disabled = on); }
+  function press(k) {
+    if (busy || pin.length >= LEN) return;
+    pin += k; draw();
+    if (pin.length === LEN) setTimeout(submit, 120);
+  }
+  async function post(path, body) {
+    const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), credentials: "same-origin" });
+    let j = {}; try { j = await r.json(); } catch {}
+    return { ok: r.ok, status: r.status, j };
+  }
+  function lockedFor(s) {
+    clearInterval(timer); lockPad(true);
+    const end = Date.now() + s * 1000;
+    const tick = () => {
+      const left = Math.max(0, Math.ceil((end - Date.now()) / 1000));
+      if (!left) { clearInterval(timer); lockPad(false); say(""); return; }
+      const m = Math.ceil(left / 60);
+      say(`Too many wrong tries. Try again in ${m} minute${m === 1 ? "" : "s"}.`, true);
+    };
+    tick(); timer = setInterval(tick, 1000);
+  }
+  async function submit() {
+    busy = true;
+    const p = pin; pin = "";
+    try {
+      if (mode === "setup") {
+        first = p; mode = "confirm"; $("ttl").textContent = "Enter it again"; say("");
+      } else if (mode === "confirm") {
+        if (p !== first) { mode = "setup"; $("ttl").textContent = "Create a 6-digit PIN"; say("PINs didn't match. Try again.", true); shake(); }
+        else {
+          const r = await post("/api/setup", { pin: p });
+          if (r.ok) { location.replace("/"); return; }
+          say(r.j.error || "Couldn't save the PIN.", true); mode = "setup"; $("ttl").textContent = "Create a 6-digit PIN";
+        }
+      } else {
+        const r = await post("/api/login", { pin: p });
+        if (r.ok) { location.replace("/"); return; }
+        shake();
+        if (r.j.locked_for_s) lockedFor(r.j.locked_for_s);
+        else say(r.j.tries_left != null ? `Wrong PIN. ${r.j.tries_left} ${r.j.tries_left === 1 ? "try" : "tries"} left.` : "Wrong PIN.", true);
+      }
+    } catch { say("Can't reach the server.", true); }
+    finally { busy = false; draw(); }
+  }
+  fetch("/api/auth", { cache: "no-store" }).then((r) => r.json()).then((s) => {
+    if (s.signed_in) { location.replace("/"); return; }
+    if (!s.has_pin) { mode = "setup"; $("ttl").textContent = "Create a 6-digit PIN"; say("Don't reuse your iPhone passcode."); }
+    if (s.locked_for_s) lockedFor(s.locked_for_s);
+  }).catch(() => say("Can't reach the server.", true));
+  draw();
+}
+</script>
+</body>
+</html>

@@ -313,7 +313,9 @@ function systemSheet() {
     ${hl.kalshi_key_expires_ms ? `<div class="box"><div class="row"><b>Kalshi location check</b><span>Renew by ${new Date(hl.kalshi_key_expires_ms).toLocaleDateString([], { month: "short", day: "numeric" })}</span></div></div>` : ""}
     <div class="box"><div class="row"><b>Betting bot</b><span class="mut">Not built yet</span></div>
       <p class="mut small" style="margin:8px 0 12px">Your bets, open orders and a pause button will live here. The current Kalshi key is read-only, so nothing can place a bet yet.</p>
-      <button class="btn" disabled>Pause all betting</button></div>`;
+      <button class="btn" disabled>Pause all betting</button></div>
+    <div class="box"><div class="row"><b>This phone</b><button class="btn" id="lockNow" style="width:auto;padding:8px 16px">Lock app</button></div>
+      <p class="mut small" style="margin:8px 0 0">Signs this phone out. You'll need your PIN to get back in.</p></div>`;
 }
 function openSheet(kind, key) {
   if (kind === "game" && key !== S.openGame) { S.detail = null; S.gtab = S.gtab === "props" || S.gtab === "odds" ? S.gtab : "plays"; loadDetail(key); }
@@ -330,6 +332,8 @@ function renderSheet() {
   fitBars(); el.scrollTop = y;
   const on = el.querySelector(".strip .on"); if (on && !S.stripScrolled) { on.scrollIntoView({ inline: "center", block: "nearest" }); S.stripScrolled = true; }
   document.getElementById("close").onclick = () => { S.sheet = null; S.openGame = null; S.stripScrolled = false; el.hidden = true; };
+  const lk = document.getElementById("lockNow");
+  if (lk) lk.onclick = () => fetch("/api/logout", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }).finally(() => location.replace("/"));
   const ap = document.getElementById("allPlays"); if (ap) ap.onclick = () => { S.allPlays = !S.allPlays; renderSheet(); };
   const svg = document.getElementById("chart");
   if (svg) { const g = S.d.games.find((x) => x.key === S.openGame); drawChart(svg, g.home.ticker, g.home.team.color === "#000000" ? "#3ee0a1" : g.home.team.color); }
@@ -364,6 +368,7 @@ async function load() {
   clearTimeout(timer);
   try {
     const r = await fetch("/api/app", { cache: "no-store" });
+    if (r.status === 401) { location.replace("/"); return; }
     if (!r.ok) throw new Error("HTTP " + r.status);
     S.d = await r.json(); S.at = Date.now(); S.err = null;
   } catch (e) { S.err = String(e.message || e); }

@@ -146,6 +146,10 @@ def test_http_server(db):
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{httpd.server_address[1]}"
+    tok = app.auth.setup("135790")
+    opener = urllib.request.build_opener()
+    opener.addheaders = [("Cookie", f"sbm_session={tok}")]
+    urllib.request.install_opener(opener)
     try:
         summary = json.load(urllib.request.urlopen(base + "/api/summary"))
         assert {"health", "games", "props", "news", "bot"} <= set(summary)
@@ -158,7 +162,78 @@ def test_http_server(db):
                 urllib.request.urlopen(base + bad)
             assert e.value.code == 404
     finally:
+        urllib.request.install_opener(None)
         httpd.shutdown()
+
+
+def _post(url, body, headers=None):
+    req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
+                                 headers={"Content-Type": "application/json", **(headers or {})})
+    try:
+        with urllib.request.urlopen(req) as r:
+            return r.status, json.load(r), r.headers.get("Set-Cookie")
+    except urllib.error.HTTPError as e:
+        return e.code, json.load(e), None
+
+
+def test_pin_lock_over_http(db):
+    app = App(db, sample_growth=False)
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{httpd.server_address[1]}"
+    try:
+        # Locked: data and images refused, home page is the PIN screen, icons still public.
+        for path in ("/api/app", "/api/summary", "/img/team/BOS.png", "/app.js"):
+            with pytest.raises(urllib.error.HTTPError) as e:
+                urllib.request.urlopen(base + path)
+            assert e.value.code == 401
+        assert "Enter PIN" in urllib.request.urlopen(base + "/").read().decode()
+        assert urllib.request.urlopen(base + "/icon-192.png").status == 200
+        assert json.load(urllib.request.urlopen(base + "/api/auth"))["has_pin"] is False
+        # Setup refused through Funnel, rejects bad PINs, works once.
+        assert _post(base + "/api/setup", {"pin": "123456"}, {"Tailscale-Funnel-Request": "?1"})[0] == 403
+        assert _post(base + "/api/setup", {"pin": "1234"})[0] == 400
+        code, _, cookie = _post(base + "/api/setup", {"pin": "246810"})
+        assert code == 200 and "HttpOnly" in cookie and "Secure" in cookie and "SameSite=Strict" in cookie
+        assert _post(base + "/api/setup", {"pin": "111111"})[0] == 409
+        # Login: wrong PIN counts down, right PIN gives a working cookie.
+        code, body, _ = _post(base + "/api/login", {"pin": "000000"})
+        assert code == 401 and body["tries_left"] == 4
+        code, _, cookie = _post(base + "/api/login", {"pin": "246810"})
+        tok = cookie.split(";")[0]
+        req = urllib.request.Request(base + "/api/app", headers={"Cookie": tok})
+        assert "games" in json.load(urllib.request.urlopen(req))
+        # Logout kills the session.
+        _post(base + "/api/logout", {}, {"Cookie": tok})
+        with pytest.raises(urllib.error.HTTPError):
+            urllib.request.urlopen(urllib.request.Request(base + "/api/app", headers={"Cookie": tok}))
+    finally:
+        httpd.shutdown()
+
+
+def test_pin_lockout_and_persistence(tmp_path):
+    from sbm.dashboard.auth import PinAuth
+    now = [1000.0]
+    a = PinAuth(tmp_path / "auth.json", clock=lambda: now[0])
+    tok = a.setup("482916")
+    assert a.check(tok) and not a.check("nope")
+    for _ in range(5):
+        assert a.login("000000")[0] is None
+    st = a.status()
+    assert st["locked_for_s"] == 900
+    assert a.login("482916")[0] is None          # right PIN refused while locked
+    now[0] += 901
+    for _ in range(5):
+        a.login("000000")
+    assert a.status()["locked_for_s"] == 1800     # second lockout doubles
+    now[0] += 1801
+    assert a.login("482916")[0]
+    # Survives a restart; sessions expire after 90 days.
+    b = PinAuth(tmp_path / "auth.json", clock=lambda: now[0])
+    assert b.has_pin and b.check(tok)
+    now[0] += 91 * 86400
+    assert not b.check(tok)
+    assert oct((tmp_path / "auth.json").stat().st_mode & 0o777) == "0o600"
 
 
 def test_image_cache_and_fallbacks(tmp_path):

@@ -138,6 +138,23 @@ addresses are refused as a second guard.
 3. It prints an address like `https://sbm-1.<your-tailnet>.ts.net`. Open it in
    Safari on your phone with Tailscale on, tap Share, then **Add to Home Screen**.
 
+### PIN lock and public access (no VPN on the phone)
+
+Every page and API call needs a 6-digit PIN (keypad screen, like the iPhone
+lock screen). A correct PIN keeps that phone signed in for 90 days; "Lock app"
+in the System sheet signs it out. Five wrong tries lock the PIN for 15
+minutes, doubling on each further lockout (max one day). The PIN is stored as
+a salted hash in `data/dashboard_auth.json`; delete that file to reset it.
+
+1. Deploy, then open the link on your phone **while it is still Tailscale-only**
+   and create the PIN. Creating a PIN is refused for requests that arrive
+   through Funnel, so nobody else can claim it first.
+2. Then make the link public: `tailscale serve reset && tailscale funnel --bg 8080`.
+   If it prints a link to allow Funnel for your tailnet, open it and re-run.
+   The address stays the same, the firewall stays SSH-only (Funnel traffic
+   arrives through Tailscale), and the phone no longer needs the VPN.
+3. To go back to private: `tailscale funnel reset && tailscale serve --bg 8080`.
+
 Optional `.env`: `SBM_KALSHI_KEY_EXPIRES=2026-12-11T03:22:00Z` shows a
 reminder two days before Kalshi's location check on the API key lapses.
 ## News watcher

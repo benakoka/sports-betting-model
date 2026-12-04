@@ -10,6 +10,12 @@
   GET /api/bot          trading state (placeholder until the bot exists)
   GET /img/team/<KALSHI_CODE>.png     team logo (cached from ESPN, monogram fallback)
   GET /img/player/<ESPN_ID>.png?i=AB  player headshot (cached, initials fallback)
+  GET  /api/auth        PIN lock state;  POST /api/setup, /api/login, /api/logout
+
+Everything except the PIN screen, icons and manifest needs the session cookie
+from a correct 6-digit PIN (see auth.py), so the site can be published with
+`tailscale funnel` without a VPN on the phone. The PIN can only be created
+when the request did not come through Funnel.
 
 Binds to 127.0.0.1 by default. `tailscale serve` publishes it over HTTPS to
 the tailnet only. As a second guard, requests from anything other than
@@ -28,6 +34,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from . import auth as pin_auth
 from . import data, live_view
 from .teams import ImageCache
 
@@ -40,6 +47,7 @@ ALLOWED_NETS = [
     ipaddress.ip_network("fd7a:115c:a1e0::/48"),  # Tailscale IPv6
 ]
 mimetypes.add_type("application/manifest+json", ".webmanifest")
+PUBLIC = {"/login.html", "/manifest.webmanifest", "/icon-180.png", "/icon-192.png", "/icon-512.png", "/sw.js"}
 
 
 def client_allowed(addr: str) -> bool:
@@ -61,6 +69,7 @@ class App:
         self.growth = data.GrowthTracker(self.db_path)
         self.images = ImageCache(self.db_path.parent / "img")
         self.prices = live_view.PropPrices(self.db_path)
+        self.auth = pin_auth.PinAuth(self.db_path.parent / "dashboard_auth.json")
         if sample_growth:
             self.prices.start()
         if sample_growth:
@@ -130,8 +139,11 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
         def log_message(self, fmt: str, *args) -> None:  # route to logging, not stderr
             log.debug("%s " + fmt, self.client_address[0], *args)
 
-        def _send(self, code: int, body: bytes, ctype: str, cache: str = "no-store") -> None:
+        def _send(self, code: int, body: bytes, ctype: str, cache: str = "no-store",
+                  cookie: str | None = None) -> None:
             self.send_response(code)
+            if cookie:
+                self.send_header("Set-Cookie", cookie)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", cache)
@@ -141,8 +153,61 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
             self.end_headers()
             self.wfile.write(body)
 
-        def _json(self, code: int, obj: object) -> None:
-            self._send(code, json.dumps(obj, default=str).encode(), "application/json")
+        def _json(self, code: int, obj: object, cookie: str | None = None) -> None:
+            self._send(code, json.dumps(obj, default=str).encode(), "application/json", cookie=cookie)
+
+        def _token(self) -> str | None:
+            return pin_auth.token_from(self.headers.get("Cookie"))
+
+        def _static(self, name: str) -> None:
+            target = (STATIC / name).resolve()
+            if STATIC.resolve() not in target.parents or not target.is_file():
+                self._send(404, b"not found", "text/plain")
+                return
+            ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+            cache = "no-cache" if target.suffix in (".html", ".js", ".webmanifest") else "max-age=86400"
+            self._send(200, target.read_bytes(), ctype, cache)
+
+        def do_POST(self) -> None:  # noqa: N802
+            if not client_allowed(self.client_address[0]):
+                self._send(403, b"forbidden", "text/plain")
+                return
+            path = urlparse(self.path).path
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(n)) if 0 < n <= 1024 else {}
+                if self.headers.get("Content-Type", "").split(";")[0] != "application/json" or not isinstance(body, dict):
+                    raise ValueError("bad request")
+            except ValueError:
+                self._json(400, {"error": "bad request"})
+                return
+            pin = body.get("pin")
+            if path == "/api/setup":
+                if self.headers.get("Tailscale-Funnel-Request"):
+                    self._json(403, {"error": "Set the PIN from a device on your Tailscale network"})
+                    return
+                try:
+                    tok = app.auth.setup(pin)
+                except PermissionError:
+                    self._json(409, {"error": "PIN already set"})
+                    return
+                except ValueError as e:
+                    self._json(400, {"error": str(e)})
+                    return
+                log.warning("Dashboard PIN created")
+                self._json(200, {"ok": True}, cookie=pin_auth.cookie_header(tok))
+            elif path == "/api/login":
+                tok, st = app.auth.login(pin)
+                if tok:
+                    self._json(200, {"ok": True}, cookie=pin_auth.cookie_header(tok))
+                else:
+                    log.warning("Dashboard: wrong PIN (%s)", st)
+                    self._json(401, {"ok": False, **st})
+            elif path == "/api/logout":
+                app.auth.logout(self._token())
+                self._json(200, {"ok": True}, cookie=pin_auth.cookie_header("", 0))
+            else:
+                self._json(404, {"error": "not found"})
 
         def _image(self, url) -> None:
             parts = url.path.split("/")  # ['', 'img', kind, name]
@@ -166,6 +231,17 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                 self._send(403, b"forbidden", "text/plain")
                 return
             url = urlparse(self.path)
+            if url.path == "/api/auth":
+                self._json(200, {**app.auth.status(), "signed_in": app.auth.check(self._token())})
+                return
+            if not app.auth.check(self._token()):
+                if url.path in PUBLIC:
+                    self._static(url.path.lstrip("/"))
+                elif url.path in ("", "/", "/index.html"):
+                    self._static("login.html")
+                else:
+                    self._json(401, {"error": "locked"})
+                return
             if url.path.startswith("/img/"):
                 self._image(url)
                 return
@@ -178,14 +254,7 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                     log.exception("API error on %s", url.path)
                     self._json(503, {"error": str(e)})
                 return
-            name = "index.html" if url.path in ("", "/") else url.path.lstrip("/")
-            target = (STATIC / name).resolve()
-            if STATIC.resolve() not in target.parents or not target.is_file():
-                self._send(404, b"not found", "text/plain")
-                return
-            ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
-            cache = "no-cache" if target.suffix in (".html", ".js", ".webmanifest") else "max-age=86400"
-            self._send(200, target.read_bytes(), ctype, cache)
+            self._static("index.html" if url.path in ("", "/") else url.path.lstrip("/"))
 
     return Handler
 

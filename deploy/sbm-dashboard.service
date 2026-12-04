@@ -1,5 +1,5 @@
-# Phone dashboard. Listens on 127.0.0.1:8080 only; `tailscale serve` publishes
-# it over HTTPS to devices on Ben's tailnet. Read-only access to the database.
+# Phone dashboard. Listens on 127.0.0.1:8080 only; `tailscale serve` (tailnet) or
+# `tailscale funnel` (public, PIN-locked) publishes it over HTTPS. Read-only DB.
 [Unit]
 Description=SBM phone dashboard
 After=network-online.target sbm-logger.service
