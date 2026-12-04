@@ -106,8 +106,9 @@ def test_upcoming_rows_use_report():
     box = _box()
     a = AV.TeamAvailability(report_in=True, sits={2})
     up = PP.upcoming_player_rows(box, GAMES, {(401, 29): a}).set_index("athlete_id")
-    # MEM has a report: Ja (sat last game, not listed) plays, Jackson (doubtful) sits
-    assert up.loc[1, "played"] and not up.loc[2, "played"] and up.loc[3, "played"]
+    # MEM has a report: Ja sat last game and nothing says he's back -> still out
+    # (a healthy scratch is never on the report); Jackson (doubtful) sits
+    assert not up.loc[1, "played"] and not up.loc[2, "played"] and up.loc[3, "played"]
     assert not up.loc[2, "starter"]
     # POR has no report: same as last game
     assert up.loc[11, "played"] and up.loc[11, "starter"] and up.loc[11, "avail_source"] == "last_game"
@@ -148,3 +149,48 @@ def test_season_roster_matches_players_missing_from_last_box(tmp_path):
               ev("nba_injury_report", "MEM", "Zach Edey", "out", "2026-12-05|MEM@POR|MEM|Zach Edey")]
     av = AV.load_availability(make_db(tmp_path, events), GAMES, r)
     assert av[(401, 29)].listed == {1} and av[(401, 29)].sits == {2}
+
+
+def test_player_absent_from_last_box_sits_unless_listed():
+    box = _box()
+    synth = {"game_id": 301, "team_id": 22, "athlete_id": 13, "athlete_display_name": "Donovan Clingan",
+             "athlete_jersey": "23", "athlete_position_abbreviation": "C",
+             "tip_utc": pd.Timestamp("2026-12-03", tz="UTC"), "played": False, "starter": False, "synth": True}
+    box["synth"] = False
+    box = pd.concat([box, pd.DataFrame([synth])], ignore_index=True)
+    # report in, he isn't on it, lineups not posted: unexplained absence last game -> still out
+    up = PP.upcoming_player_rows(box, GAMES, {(401, 22): AV.TeamAvailability(report_in=True)}).set_index("athlete_id")
+    assert not up.loc[13, "played"] and up.loc[11, "played"]
+    # lineup lists him (bench) -> plays, even with no injury report yet
+    a = AV.TeamAvailability(listed={13})
+    up = PP.upcoming_player_rows(box, GAMES, {(401, 22): a}).set_index("athlete_id")
+    assert up.loc[13, "played"]
+
+
+def test_add_missing_absences():
+    from sbm.modeling.nba import props as P
+    rows = []
+    for i, gid in enumerate([1, 2, 3]):
+        for aid in ([10, 11] if gid != 2 else [10]):  # 11 has no row in game 2
+            rows.append({"game_id": gid, "team_id": 5, "athlete_id": aid, "athlete_display_name": f"P{aid}",
+                         "athlete_jersey": "1", "athlete_position_abbreviation": "G",
+                         "tip_utc": pd.Timestamp("2026-11-01", tz="UTC") + pd.Timedelta(days=i),
+                         "season": 2027, "season_type": 2, "opponent_team_id": 6, "home_away": "home",
+                         "is_home": 1, "minutes": 20.0, "played": True, "starter": True,
+                         **{c: 1.0 for c in P.BASE_STATS}})
+    out = P.add_missing_absences(pd.DataFrame(rows))
+    s = out[out.synth]
+    assert list(zip(s.game_id, s.athlete_id)) == [(2, 11)]
+    assert not s.played.iloc[0] and s.minutes.iloc[0] == 0 and s.athlete_display_name.iloc[0] == "P11"
+def test_sat_last_game_needs_positive_evidence_to_return():
+    box = _box()
+    box["reason"] = None
+    box.loc[box.athlete_id == 1, "reason"] = "COACH'S DECISION"
+    rep = lambda **k: {(401, 29): AV.TeamAvailability(report_in=True, **k)}  # noqa: E731
+    played = lambda av: PP.upcoming_player_rows(box, GAMES, av).set_index("athlete_id").loc[1, "played"]  # noqa: E731
+    assert not played(rep())                                  # not on report: healthy scratch stays out
+    assert not played(rep(listed={1}))                        # active bench after a coach's decision: still out
+    assert played(rep(starters={1}, listed={1}))              # starting tonight
+    assert played(rep(statuses={1: "probable"}))              # cleared on the report
+    box.loc[box.athlete_id == 1, "reason"] = "LEFT ANKLE SPRAIN"
+    assert played(rep(listed={1}))                            # back from injury, active tonight

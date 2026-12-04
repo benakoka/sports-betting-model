@@ -107,6 +107,15 @@ async def _news_run(settings: Settings, duration: float | None) -> None:
 
 
 def _news_cmd(args, settings: Settings) -> None:
+    if args.news_cmd == "injury-history":  # no database needed
+        from datetime import date as _date
+        from pathlib import Path as _Path
+
+        from .news.injury_history import backfill
+
+        df = backfill(_date.fromisoformat(args.start), _date.fromisoformat(args.end), _Path(args.out))
+        print(f"{len(df)} rows in {args.out}")
+        return 0
     from .news.store import NewsStore
 
     store = NewsStore(settings.db_path)
@@ -242,6 +251,8 @@ def main(argv: list[str] | None = None) -> int:
     ppr.add_argument("--stats", default="points,rebounds,assists,threes,pra")
     ppr.add_argument("--days", type=float, default=2.0)
     ppr.add_argument("--no-store", action="store_true", help="print only")
+    sc = msub.add_parser("scorecard", help="score settled predictions vs Kalshi's price, store daily rows")
+    sc.add_argument("--days", type=int, default=3, help="ET game days to (re)score")
     from .paper.cli import add_parser as _paper_parser
     _paper_parser(sub)
     dash = sub.add_parser("dashboard", help="serve the phone dashboard")
@@ -263,6 +274,10 @@ def main(argv: list[str] | None = None) -> int:
     nimp.add_argument("--move", type=float, default=0.02, help="mid move that counts as a reaction")
     nrace = nsub.add_parser("race", help="which source was first, per story")
     nrace.add_argument("--hours", type=float, default=168)
+    nih = nsub.add_parser("injury-history", help="backfill past official injury reports to parquet")
+    nih.add_argument("--start", required=True, help="YYYY-MM-DD")
+    nih.add_argument("--end", required=True, help="YYYY-MM-DD")
+    nih.add_argument("--out", default="data/injury_history.parquet")
     live = sub.add_parser("live", help="live game feed")
     lsub = live.add_subparsers(dest="live_cmd", required=True)
     lrun = lsub.add_parser("run", help="start the live game feed")
