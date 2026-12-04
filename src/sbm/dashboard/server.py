@@ -28,7 +28,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import data
+from . import data, live_view
 from .teams import ImageCache
 
 log = logging.getLogger(__name__)
@@ -60,6 +60,9 @@ class App:
         self.kalshi_key_expires_ms = kalshi_key_expires_ms
         self.growth = data.GrowthTracker(self.db_path)
         self.images = ImageCache(self.db_path.parent / "img")
+        self.prices = live_view.PropPrices(self.db_path)
+        if sample_growth:
+            self.prices.start()
         if sample_growth:
             self.growth.start()
 
@@ -80,6 +83,17 @@ class App:
                 ticker = (query.get("ticker") or [""])[0]
                 hours = float((query.get("hours") or ["24"])[0])
                 return data.history(con, ticker, hours=min(max(hours, 0.5), 168))
+            if path == "/api/game":
+                return live_view.game_detail(con, (query.get("key") or [""])[0])
+            if path == "/api/app":
+                return {
+                    "now_ms": data.now_ms(),
+                    "health": self._health(con),
+                    "games": live_view.board(con, self.sport),
+                    "props": live_view.props(con, self.prices, self.sport),
+                    "news": data.news(con, self.sport, limit=40),
+                    "bot": data.bot(con),
+                }
             if path == "/api/summary":
                 return {
                     "health": self._health(con),
@@ -93,7 +107,20 @@ class App:
         raise KeyError(path)
 
     def _health(self, con: sqlite3.Connection) -> dict:
-        return data.health(con, self.db_path, self.growth, self.kalshi_key_expires_ms)
+        h = data.health(con, self.db_path, self.growth, self.kalshi_key_expires_ms)
+        h["live_feed"] = live_view.feed_status(con)
+        h["prop_prices"] = {"markets": len(self.prices.markets), "last_ok_ms": self.prices.last_ok_ms,
+                            "last_error": self.prices.last_error}
+        return h
+
+    def image(self, kind: str, name: str, initials: str) -> tuple[bytes, str]:
+        con = data.connect_ro(self.db_path)
+        try:
+            if kind == "team":
+                return self.images.team_logo(name, live_view.team_logo_url(con, name))
+            return self.images.player_headshot(name, initials, live_view.player_image_url(con, name))
+        finally:
+            con.close()
 
 
 def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
@@ -120,11 +147,13 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
         def _image(self, url) -> None:
             parts = url.path.split("/")  # ['', 'img', kind, name]
             name = parts[3].rsplit(".", 1)[0] if len(parts) == 4 else ""
-            if len(parts) == 4 and parts[2] == "team":
-                body, ctype = app.images.team_logo(name)
-            elif len(parts) == 4 and parts[2] == "player":
+            if len(parts) == 4 and parts[2] in ("team", "player"):
                 initials = (parse_qs(url.query).get("i") or [""])[0]
-                body, ctype = app.images.player_headshot(name, initials)
+                try:
+                    body, ctype = app.image(parts[2], name, initials)
+                except sqlite3.Error:
+                    body, ctype = app.images.team_logo(name) if parts[2] == "team" else \
+                        app.images.player_headshot(name, initials)
             else:
                 self._send(404, b"not found", "text/plain")
                 return
@@ -172,4 +201,5 @@ def serve(db_path: Path, host: str = "127.0.0.1", port: int = 8080, sport: str =
         pass
     finally:
         app.growth.stop()
+        app.prices.stop()
         httpd.server_close()

@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>SBM Dashboard</title>
-  <meta name="theme-color" content="#0c111b">
+  <title>SBM</title>
+  <meta name="theme-color" content="#0a0f1a">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -12,24 +12,24 @@
   <link rel="apple-touch-icon" href="/icon-180.png">
   <link rel="icon" href="/icon-192.png">
   <link rel="manifest" href="/manifest.webmanifest">
-  <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/app.css?v=2">
 </head>
 <body>
-  <header class="top">
-    <div class="brand"><span id="dot" class="dot"></span><span id="pageTitle">Overview</span></div>
-    <button id="refresh" class="ghost" aria-label="Refresh"><span id="updated">…</span> ↻</button>
-  </header>
+  <header><div class="wrap">
+    <div><h1 id="ttl">Tonight</h1><div class="sub" id="sub">Loading…</div></div>
+    <button class="status" id="sysBtn"><span class="dot" id="dot"></span><span id="sysTxt">…</span></button>
+  </div></header>
 
-  <main id="view" aria-live="polite"></main>
+  <main class="wrap" id="view"><div class="empty">Loading…</div></main>
 
-  <nav class="tabs" role="tablist">
-    <button data-tab="overview" class="active"><span class="ico">◎</span>Overview</button>
-    <button data-tab="games"><span class="ico">▦</span>Games</button>
-    <button data-tab="props"><span class="ico">☰</span>Props</button>
-    <button data-tab="news"><span class="ico">✦</span>News<span id="newsBadge" class="badge" hidden></span></button>
-    <button data-tab="bot"><span class="ico">⏻</span>Bot</button>
-  </nav>
+  <nav><div class="wrap">
+    <button data-t="today" class="on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/><circle cx="12" cy="12" r="5"/></svg>Tonight</button>
+    <button data-t="games"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></svg>Games</button>
+    <button data-t="players"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4-6 8-6s7 2 8 6"/></svg>Players</button>
+    <button data-t="news"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 4h11v16H6a2 2 0 0 1-1-1zM16 8h3v10a2 2 0 0 1-2 2"/><path d="M8 8h5M8 12h5M8 16h3"/></svg>News<span id="newsBadge" class="badge" hidden></span></button>
+  </div></nav>
 
-  <script src="/app.js"></script>
+  <div id="sheet" class="sheet" hidden></div>
+  <script src="/app.js?v=2"></script>
 </body>
 </html>

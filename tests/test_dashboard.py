@@ -191,3 +191,40 @@ def test_games_carry_teams(db):
     g = data.games(data.connect_ro(db))[0]
     assert g["away"]["code"] == "LAL" and g["home"]["code"] == "BOS"
     assert g["game"][0]["team"]["logo"] == "/img/team/LAL.png"
+
+
+def test_live_board_props_and_game_detail(db):
+    from sbm.dashboard import live_view
+    from sbm.live.store import LiveStore
+
+    ls = LiveStore(db)
+    t = data.now_ms()
+    c = ls.conn
+    c.execute("INSERT INTO live_games (sport, game_key, event_ticker, away, home, start_ms, status, period,"
+              " clock, away_score, home_score, updated_ms) VALUES ('nba',?,?, 'LAL','BOS',?, 'inprogress', 3,"
+              " '4:12', 70, 75, ?)", (KEY, f"KXNBAGAME-{KEY}", t - 3_600_000, t))
+    c.execute("INSERT INTO live_player_stats (source, game_key, player_id, player_name, team, starter, points,"
+              " rebounds, assists, threes, threes_att, steals, blocks, turnovers, fouls, fgm, fga, ftm, minutes,"
+              " pra, updated_ms) VALUES ('kalshi',?,'p1','LeBron James','LAL',1,22,7,5,2,4,1,0,2,1,8,15,4,30,34,?)",
+              (KEY, t))
+    c.execute("INSERT INTO live_prop_lines (ticker, game_key, event_ticker, series, stat, player_id, player_name,"
+              " line, updated_ms) VALUES ('KXNBAREB-X-LBJ-9',?,?,'KXNBAREB','rebounds','p1','LeBron James',9,?)",
+              (KEY, f"KXNBAREB-{KEY}", t))
+    c.execute("INSERT INTO live_plays (source, game_key, play_id, seq, period, clock, event_type, team, player,"
+              " description, away_score, home_score, recv_ms) VALUES ('kalshi',?,'a',1,3,'4:20','threepointmade',"
+              "'LAL','L.James','L.James makes a three-point shot (A.Reaves assists).',70,75,?)", (KEY, t))
+    ls.conn.close()
+
+    con = data.connect_ro(db)
+    g = next(x for x in live_view.board(con) if x["key"] == KEY)
+    assert g["state"] == "live" and g["score"] == {"away": 70, "home": 75}
+    assert g["home"]["chance"] == pytest.approx(0.635) and g["home"]["team"]["name"] == "Celtics"
+    prices = live_view.PropPrices(db, fetch=lambda url: {"markets": []})
+    prices.markets["KXNBAREB-X-LBJ-9"] = {"ticker": "KXNBAREB-X-LBJ-9", "game_key": KEY, "series": "KXNBAREB",
+        "stat": "rebounds", "line": 9, "player_id": "p1", "player_name": "LeBron James", "team_id": None,
+        "bid": 0.40, "ask": 0.44, "last": 0.42, "status": "active", "ts_ms": t}
+    p = next(x for x in live_view.props(con, prices) if x["ticker"] == "KXNBAREB-X-LBJ-9")
+    assert p["current"] == 7 and p["hit"] is False and p["chance"] == pytest.approx(0.42)
+    assert p["team"]["code"] == "LAL" and p["game_state"] == "live"
+    det = live_view.game_detail(con, KEY)
+    assert det["totals"]["LAL"]["fga"] == 15 and det["plays"][0]["player_id"] == "p1"

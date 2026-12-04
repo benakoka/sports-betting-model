@@ -266,8 +266,6 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "markets":
         asyncio.run(_markets(settings))
     elif args.cmd == "dashboard":
-        import os
-
         from .dashboard import data as dash_data
         from .dashboard.server import serve
 

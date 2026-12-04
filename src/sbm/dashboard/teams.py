@@ -57,10 +57,24 @@ NBA_TEAMS: dict[str, tuple[str, str, str, str, str]] = {
 }
 
 TEAM_LOGO_URL = "https://a.espncdn.com/i/teamlogos/nba/500/{slug}.png"
+# Official logos and headshots hosted by Kalshi; URLs come from the live feed's
+# live_teams / live_players tables and must stay on this host.
+KALSHI_ASSETS = "https://assets.kalshi.com/"
 PLAYER_HEADSHOT_URL = "https://a.espncdn.com/i/headshots/nba/players/full/{id}.png"
 RETRY_AFTER_S = 6 * 3600  # don't hammer ESPN for an image that failed recently
 MAX_BYTES = 2_000_000
 _PLAYER_ID = re.compile(r"^\d{1,12}$")
+_UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+
+def image_type(body: bytes) -> str | None:
+    if body.startswith(b"\x89PNG"):
+        return "image/png"
+    if body[:4] == b"RIFF" and body[8:12] == b"WEBP":
+        return "image/webp"
+    if body.startswith(b"\xff\xd8"):
+        return "image/jpeg"
+    return None
 
 
 def team_info(code: str | None) -> dict | None:
@@ -108,7 +122,7 @@ class ImageCache:
             return r.read(MAX_BYTES + 1)
 
     def _get(self, kind: str, key: str, url: str) -> bytes | None:
-        path = self.root / kind / f"{key}.png"
+        path = self.root / kind / f"{key}.img"
         failed = path.with_suffix(".failed")
         if path.exists():
             return path.read_bytes()
@@ -116,8 +130,8 @@ class ImageCache:
             return None
         try:
             body = self._fetch(url)
-            if not body or len(body) > MAX_BYTES or not body.startswith(b"\x89PNG"):
-                raise OSError("not a PNG")
+            if not body or len(body) > MAX_BYTES or not image_type(body):
+                raise OSError("not an image")
         except Exception as e:  # network, HTTP, or bad content: fall back
             log.info("Image fetch failed for %s: %s", url, e)
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -130,17 +144,27 @@ class ImageCache:
         failed.unlink(missing_ok=True)
         return body
 
-    def team_logo(self, code: str) -> tuple[bytes, str]:
+    def team_logo(self, code: str, kalshi_url: str | None = None) -> tuple[bytes, str]:
+        """Kalshi's official logo when the live feed knows it, else ESPN's."""
         code = code.upper()
         if code not in NBA_TEAMS:
             return monogram_svg(code), "image/svg+xml"
         city, nick, slug, c1, c2 = NBA_TEAMS[code]
-        png = self._get("team", code, TEAM_LOGO_URL.format(slug=slug))
-        return (png, "image/png") if png else (monogram_svg(code, c1, c2), "image/svg+xml")
+        body = None
+        if kalshi_url and kalshi_url.startswith(KALSHI_ASSETS):
+            body = self._get("team", f"k-{code}", kalshi_url)
+        if body is None:
+            body = self._get("team", code, TEAM_LOGO_URL.format(slug=slug))
+        return (body, image_type(body)) if body else (monogram_svg(code, c1, "#ffffff"), "image/svg+xml")
 
-    def player_headshot(self, player_id: str, initials: str = "") -> tuple[bytes, str]:
-        if _PLAYER_ID.match(player_id):
-            png = self._get("player", player_id, PLAYER_HEADSHOT_URL.format(id=player_id))
-            if png:
-                return png, "image/png"
+    def player_headshot(self, player_id: str, initials: str = "", kalshi_url: str | None = None
+                        ) -> tuple[bytes, str]:
+        """Kalshi headshot (player uuid) or ESPN headshot (numeric id)."""
+        body = None
+        if _UUID.match(player_id) and kalshi_url and kalshi_url.startswith(KALSHI_ASSETS):
+            body = self._get("player", player_id, kalshi_url)
+        elif _PLAYER_ID.match(player_id):
+            body = self._get("player", player_id, PLAYER_HEADSHOT_URL.format(id=player_id))
+        if body:
+            return body, image_type(body)
         return monogram_svg(initials or "?"), "image/svg+xml"

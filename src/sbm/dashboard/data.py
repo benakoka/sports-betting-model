@@ -46,7 +46,7 @@ def connect_ro(db_path: Path) -> sqlite3.Connection:
 
 def table_exists(con: sqlite3.Connection, name: str) -> bool:
     return con.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)
+        "SELECT 1 FROM sqlite_master WHERE type IN ('table', 'view') AND name=?", (name,)
     ).fetchone() is not None
 
 

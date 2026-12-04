@@ -100,22 +100,28 @@ Vultr, roughly $5–10/month). Budget ~40 GB of disk: a test run wrote about
 
 ## Phone dashboard
 
-`sbm dashboard` serves a small read-only web app (standard library only, no
-new dependencies) that you add to your phone's home screen. Tabs:
+`sbm dashboard` serves a read-only phone web app (standard library only) that
+you add to your home screen. It follows the phone's light or dark mode.
 
-- **Overview**: alerts, logger heartbeat/mode/uptime, disk use, database
-  growth rate and days until the disk is full, row counts, news-source health.
-- **Games**: every NBA game in the next 48 h with moneyline bid/ask, the
-  spread and total nearest 50¢, the model's probability and edge at the ask,
-  and a 24 h price chart plus every strike on tap.
-- **Props**: player prop markets (any `market_kind` starting `prop`) with the
-  newest row from `prop_predictions`, sorted by best edge, searchable.
-- **News**: injury and lineup changes from `news_events`, with an unread badge.
-- **Bot**: placeholder for positions, orders and the pause switch.
+- **Tonight**: live games with score and clock, props close to hitting, best
+  spots (only when a model has an edge after the price), latest injury news,
+  games coming up and finals.
+- **Games**: a day-by-day scoreboard (‹ › to switch days). Tap a game for its
+  page: a strip of that day's games, a big scoreboard, and tabs for Plays
+  (highlights or every play, with each player's running points), Props,
+  Odds (win chance, price chart, spread and total) and each team's box score.
+- **Players**: every prop line for the chosen day, one card per player with
+  photo, live stat vs each line and Kalshi's price; filter by stat or search.
+- **News**: injury and lineup changes. The status pill opens System (logger,
+  live feed, storage, news sources, Kalshi key reminder, bot placeholder).
 
-Tables owned by other components (`model_predictions`, `prop_predictions`,
-`news_events`, `news_sources_status`) are optional: the page shows an empty
-state until they exist. The database is opened read-only.
+Data: the logger's books (game, spread, total), the live feed's tables
+(`live_games`, `live_player_stats`, `live_plays`, `live_prop_progress`), the
+news watcher's `news_events`, and optional `model_predictions` /
+`prop_predictions`. Prop prices are polled from Kalshi's public `/markets`
+endpoint by the dashboard itself (about one call a second, games that haven't
+finished only). Team logos and player headshots come from the live feed's
+Kalshi asset URLs (ESPN as fallback), cached under `data/img`.
 
 ### Private access with Tailscale
 
