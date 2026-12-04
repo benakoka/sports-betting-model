@@ -12,14 +12,16 @@
           --good: #0a9f6a; --warn: #b7791f; --bad: #d93838; --bar: #ffffff; --disc: transparent; }
 }
 * { box-sizing: border-box; min-width: 0; }
-/* App shell: the page itself never scrolls; #scroller does. iOS 26 mis-places
-   fixed bars (gap under the nav, haze under the status bar) when the document
-   scrolls or changes height, and a child scroller avoids all of that. */
-html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--ink); touch-action: manipulation; }
+html, body { margin: 0; background: var(--bg); color: var(--ink); touch-action: manipulation; }
 body { font: 16px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, system-ui, sans-serif;
+  padding-top: var(--hh, calc(76px + var(--st))); padding-bottom: calc(84px + var(--sb)); overflow-x: clip;
   -webkit-font-smoothing: antialiased; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; -webkit-tap-highlight-color: transparent; }
-#scroller { position: fixed; inset: 0; overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; overscroll-behavior-y: contain;
-  padding-top: var(--hh, calc(76px + var(--st))); padding-bottom: calc(84px + var(--sb)); }
+/* iOS 26 home-screen apps: while the page is shorter than the screen, WebKit makes
+   the viewport too short by the status-bar height, so the fixed tab bar floats up
+   with a blank band below it. A page at least screen-tall gets the full viewport. */
+@media (display-mode: standalone) {
+  html { min-height: min(100lvh, calc(100% + env(safe-area-inset-top, 0px))); }
+}
 button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; padding: 0; }
 .cond, .num { font-family: "SF Pro Display", "Barlow Condensed", "Arial Narrow", system-ui, sans-serif; font-weight: 700; font-stretch: condensed; letter-spacing: -.01em; }
 .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -188,7 +190,7 @@ nav button.on { color: var(--ink); } nav button.on svg { color: var(--good); }
 .statgrid .v.frac { font-size: 16px; padding-bottom: 2px; }
 @media (max-width: 380px) { .statgrid .v { font-size: 19px; } .team .nm { font-size: 19px; } .team .big { font-size: 28px; } .team { gap: 10px; } .board { gap: 4px; } .board .pts { font-size: 38px; } .board .pts.pct { font-size: 28px; } .board .mid b { font-size: 15px; } .board .tn { font-size: 13px; } }
 
-body.noscroll #scroller { overflow: hidden; }
+body.noscroll { overflow: hidden; }
 .toggle { text-align: center; margin: 6px 0 10px; }
 .toggle button { color: var(--good); font-weight: 600; font-size: 14px; padding: 8px 12px; }
 

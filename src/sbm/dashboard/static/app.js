@@ -533,7 +533,7 @@ async function load() {
 
 function goTab(t) {
   if (S.sheet) closeSheet(false);
-  S.tab = t; put("tab", S.tab); render(); document.getElementById("scroller").scrollTop = 0;
+  S.tab = t; put("tab", S.tab); render(); window.scrollTo(0, 0);
 }
 document.querySelectorAll("nav button").forEach((b) => b.onclick = () => goTab(b.dataset.t));
 document.getElementById("sysBtn").onclick = () => S.d && openSheet("system");
