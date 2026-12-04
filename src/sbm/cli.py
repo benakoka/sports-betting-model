@@ -7,6 +7,9 @@
   sbm model predict [--days N]    NBA win probabilities for upcoming games,
                                   written to the logger database
   sbm dashboard [--host --port]  serve the phone dashboard (read-only)
+  sbm paper run                  paper trader: fake money, real Kalshi prices and fees
+  sbm paper status|pause|resume|reset [--cash N]
+  sbm paper replay --db COPY --start T --end T   run the paper trader over logged data
   sbm news run [--duration S]    start the news watcher (injury report, lineups, ESPN, Bluesky)
   sbm news status                news sources' health and row counts
   sbm news recent [-n N]         latest news events
@@ -239,6 +242,8 @@ def main(argv: list[str] | None = None) -> int:
     ppr.add_argument("--stats", default="points,rebounds,assists,threes,pra")
     ppr.add_argument("--days", type=float, default=2.0)
     ppr.add_argument("--no-store", action="store_true", help="print only")
+    from .paper.cli import add_parser as _paper_parser
+    _paper_parser(sub)
     dash = sub.add_parser("dashboard", help="serve the phone dashboard")
     dash.add_argument("--host", default=None, help="default SBM_DASH_HOST or 127.0.0.1")
     dash.add_argument("--port", type=int, default=None, help="default SBM_DASH_PORT or 8080")
@@ -288,6 +293,9 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "model":
         from .modeling.nba.cli import run_model_command
         return run_model_command(args, settings)
+    elif args.cmd == "paper":
+        from .paper.cli import run as paper_run
+        return paper_run(args, settings)
     elif args.cmd == "dashboard":
         from .dashboard import data as dash_data
         from .dashboard.server import serve

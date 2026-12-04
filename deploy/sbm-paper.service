@@ -1,0 +1,22 @@
+# Paper trader: fake money, real Kalshi prices and fees, never sends an order.
+# Reads the logger's database, writes paper_* tables, re-runs the prediction
+# models on a schedule (child processes; their memory counts against this unit).
+#   sudo systemctl enable --now sbm-paper && journalctl -u sbm-paper -f
+[Unit]
+Description=Paper trader (no real orders)
+After=network-online.target sbm-logger.service
+Wants=network-online.target
+
+[Service]
+User=sbm
+WorkingDirectory=/opt/sports-betting-model
+ExecStart=/opt/sports-betting-model/.venv/bin/sbm paper run
+Restart=always
+RestartSec=15
+# The prop model peaks around 1.4 GB while fitting. Cap this unit so a spike
+# is contained here instead of the kernel killing the logger.
+MemoryMax=1700M
+Nice=5
+
+[Install]
+WantedBy=multi-user.target

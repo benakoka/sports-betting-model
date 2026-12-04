@@ -60,16 +60,18 @@ chown -R sbm:sbm "$APP"
 echo "== python env"
 sudo -u sbm python3 -m venv "$APP/.venv"
 sudo -u sbm "$APP/.venv/bin/pip" install -q --upgrade pip
-sudo -u sbm "$APP/.venv/bin/pip" install -q "$APP"
+# [model] adds numpy/pandas/scikit-learn for the prediction models the paper trader runs.
+sudo -u sbm "$APP/.venv/bin/pip" install -q "$APP[model]"
 
 echo "== systemd services"
 cp "$APP/deploy/sbm-logger.service" /etc/systemd/system/sbm-logger.service
 cp "$APP/deploy/sbm-news.service" /etc/systemd/system/sbm-news.service
 cp "$APP/deploy/sbm-dashboard.service" /etc/systemd/system/sbm-dashboard.service
 cp "$APP/deploy/sbm-live.service" /etc/systemd/system/sbm-live.service
+cp "$APP/deploy/sbm-paper.service" /etc/systemd/system/sbm-paper.service
 systemctl daemon-reload
-systemctl enable sbm-logger sbm-news sbm-live sbm-dashboard
-systemctl restart sbm-logger sbm-news sbm-live sbm-dashboard
+systemctl enable sbm-logger sbm-news sbm-live sbm-dashboard sbm-paper
+systemctl restart sbm-logger sbm-news sbm-live sbm-dashboard sbm-paper
 
 echo "== Kalshi reachability from this server"
 curl -s -o /dev/null -w "exchange/status HTTP %{http_code}\n" https://external-api.kalshi.com/trade-api/v2/exchange/status || true
@@ -83,5 +85,7 @@ systemctl --no-pager status sbm-live | head -10
 echo "== ESPN game summary reachability (live feed cross-check)"
 curl -s -o /dev/null -w "espn scoreboard HTTP %{http_code}\n" https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard || true
 sudo -u sbm bash -c "cd $APP && .venv/bin/sbm live status"
+systemctl --no-pager status sbm-paper | head -10
+sudo -u sbm bash -c "cd $APP && .venv/bin/sbm paper status | head -30" || true
 curl -s -o /dev/null -w "dashboard HTTP %{http_code}\n" http://127.0.0.1:8080/api/health || true
 echo "== done"

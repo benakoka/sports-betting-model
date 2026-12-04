@@ -113,6 +113,39 @@ Vultr, roughly $5–10/month). Budget ~40 GB of disk: a test run wrote about
 25 MB per hour of live games in polling mode, and streaming writes more.
 `deploy/sbm-logger.service` runs it under systemd with automatic restarts.
 
+## Paper trading (fake money, real Kalshi prices)
+
+`sbm paper run` (systemd unit `sbm-paper`) runs a paper account that starts
+with $100 of fake money and "places" bets exactly as it would on Kalshi,
+without ever sending an order (it uses no API key).
+
+- **Prices**: taker orders walk the real order book (logged by `sbm-logger`,
+  or Kalshi's public REST API when a market isn't logged). Maker orders rest
+  at the best bid and fill only when Kalshi's real trade tape gets through the
+  queue that was ahead of them.
+- **Fees**: Kalshi's schedule: taker 0.07·C·P·(1−P); maker 0.0175·C·P·(1−P)
+  on game/spread/total series, nothing on props; rounded up to $0.0001 per
+  order. Nothing at settlement.
+- **Strategies**: `game_model` (pre-game win probability, `sbm model predict`)
+  and `prop_model` (`sbm model props-predict`). The service re-runs both on a
+  schedule. Bets go in from 3 h to 2 min before tip-off; resting orders are
+  pulled 1 min before tip.
+- **Sizing**: quarter Kelly on the edge after fees, with the model's
+  probability blended 50/50 with the market's; at most 5% of the bankroll per
+  bet, 15% per game, 60% open in total; minimum edge 3c per contract; one bet
+  per game (game model) or per player stat line (props); skips players the
+  news watcher lists as out/doubtful/questionable, and "edges" over 20 points
+  (usually news the model hasn't seen).
+- **Risk**: stops new bets for the day (Pacific time) after a 20% loss.
+- **Control**: the dashboard writes `data/paper_control.json`; from a shell,
+  `sbm paper pause|resume|reset --cash 100|status`.
+- **Replay**: `sbm paper replay --db COPY.sqlite3 --start T --end T` runs the
+  same engine over logged data, never seeing anything stamped after its clock.
+
+Backtests found no edge for either model against Kalshi, so expect this
+account to drift down by roughly the fees. It exists to measure that for real
+before any money goes in.
+
 ## NBA prediction model
 
 `pip install -e '.[model]'` adds numpy, pandas, pyarrow and scikit-learn.

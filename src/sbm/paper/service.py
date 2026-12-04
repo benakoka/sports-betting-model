@@ -1,0 +1,131 @@
+"""`sbm paper run`: the always-on paper trader (systemd unit sbm-paper).
+
+Every `cycle_s` seconds it runs one engine step against the live data. In
+the background it keeps the models' predictions fresh by running the same
+commands a person would (`sbm model predict`, `sbm model props-predict`)
+as child processes, so a crash or memory spike there can't take the trader
+down.
+
+Control: the dashboard writes data/paper_control.json
+  {"account_id": 1, "status": "paused"|"running", "updated_ms": ...}
+  {"reset": true, "start_cash": 100, "updated_ms": ...}
+and the engine applies it on its next cycle.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+from . import schema
+from .engine import EngineConfig, PaperEngine, now_ms
+from .market import LiveMarketData
+
+log = logging.getLogger(__name__)
+
+
+class PredictionRefresher(threading.Thread):
+    """Re-runs the prediction commands on a schedule while games are near."""
+
+    def __init__(self, db_path: Path, stop: threading.Event, *, game_every_s: float = 3 * 3600,
+                 props_every_s: float = 3600, lookahead_h: float = 30.0):
+        super().__init__(daemon=True, name="prediction-refresh")
+        self.db_path = db_path
+        self.stop = stop
+        self.jobs = [
+            ("game model", [sys.executable, "-m", "sbm.cli", "model", "predict", "--days", "1.5"], game_every_s),
+            ("prop model", [sys.executable, "-m", "sbm.cli", "model", "props-predict", "--days", "1.5"],
+             props_every_s),
+        ]
+        self.last_run: dict[str, float] = {}
+        self.lookahead_h = lookahead_h
+
+    def _games_soon(self) -> bool:
+        try:
+            con = schema.connect(str(self.db_path))
+            try:
+                horizon = now_ms() + int(self.lookahead_h * 3600_000)
+                for q in ("SELECT 1 FROM live_games WHERE start_ms BETWEEN ? AND ? LIMIT 1",
+                          "SELECT 1 FROM markets WHERE market_kind='game' AND occurrence_time_ms BETWEEN ? AND ?"
+                          " LIMIT 1"):
+                    try:
+                        if con.execute(q, (now_ms() - 3600_000, horizon)).fetchone():
+                            return True
+                    except Exception:
+                        continue
+                return False
+            finally:
+                con.close()
+        except Exception:
+            return True
+
+    def run(self) -> None:
+        while not self.stop.is_set():
+            if self._games_soon():
+                for name, cmd, every in self.jobs:
+                    if self.stop.is_set():
+                        break
+                    if time.monotonic() - self.last_run.get(name, -1e9) < every:
+                        continue
+                    self.last_run[name] = time.monotonic()
+                    self._run(name, cmd)
+            self.stop.wait(60)
+
+    def _run(self, name: str, cmd: list[str]) -> None:
+        log.info("refreshing %s predictions", name)
+        t = time.monotonic()
+        try:
+            p = subprocess.run(["nice", "-n", "10", *cmd], capture_output=True, text=True, timeout=3600,
+                               env=os.environ | {"SBM_DB_PATH": str(self.db_path)})
+            tail = (p.stdout or "").strip().splitlines()[-1:] + (p.stderr or "").strip().splitlines()[-3:]
+            if p.returncode == 0:
+                log.info("%s predictions done in %.0fs: %s", name, time.monotonic() - t, " | ".join(tail[:1]))
+            else:
+                log.warning("%s predictions failed (exit %s): %s", name, p.returncode, " | ".join(tail))
+        except Exception as e:  # keep trading on the last good predictions
+            log.warning("%s predictions failed: %s", name, e)
+
+
+def run(settings, *, cycle_s: float = 20.0, duration: float | None = None, refresh: bool = True,
+        start_cash: float = 100.0) -> None:
+    db_path = Path(settings.db_path)
+    con = schema.connect(str(db_path))
+    md = LiveMarketData(con)
+    control = Path(os.environ.get("SBM_PAPER_CONTROL", db_path.parent / "paper_control.json"))
+    from .strategies import Window
+
+    open_h = float(os.environ.get("SBM_PAPER_OPEN_HOURS", "3"))  # how long before tip-off betting starts
+    cfg = EngineConfig(start_cash=start_cash, control_path=control,
+                       window=Window(open_before_ms=int(open_h * 3600_000)))
+    engine = PaperEngine(con, md, cfg)
+    stop = threading.Event()
+
+    def _stop(*_):
+        stop.set()
+
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+    if refresh:
+        PredictionRefresher(db_path, stop).start()
+    t_end = time.monotonic() + duration if duration else None
+    log.info("paper trader running: db=%s control=%s cycle=%ss (no real orders are ever sent)",
+             db_path, control, cycle_s)
+    fails = 0
+    while not stop.is_set():
+        t0 = time.monotonic()
+        try:
+            engine.step()
+            fails = 0
+        except Exception:
+            fails += 1
+            log.exception("paper cycle failed (%d in a row)", fails)
+        if t_end and time.monotonic() >= t_end:
+            break
+        stop.wait(max(1.0, cycle_s - (time.monotonic() - t0)))
+    con.close()

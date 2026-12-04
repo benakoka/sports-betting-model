@@ -245,7 +245,8 @@ def upcoming_player_rows(box: pd.DataFrame, games: pd.DataFrame) -> pd.DataFrame
     return up
 
 
-def predict_open_props(stats: list[str], *, days_ahead: float = 2.0) -> pd.DataFrame:
+def predict_open_props(stats: list[str], *, days_ahead: float = 2.0, now: pd.Timestamp | None = None,
+                       markets: pd.DataFrame | None = None) -> pd.DataFrame:
     """Fit on every finished player-game and price every open Kalshi prop
     market for games in the next `days_ahead` days."""
     from . import data as D
@@ -253,10 +254,10 @@ def predict_open_props(stats: list[str], *, days_ahead: float = 2.0) -> pd.DataF
     season = D.current_season()
     box = P.load_box(list(range(2019, season + 1)))
     up_games = D.load_upcoming(season)
-    now = pd.Timestamp.now(tz="UTC")
+    now = now if now is not None else pd.Timestamp.now(tz="UTC")
     up_games = up_games[(up_games.tip_utc > now - pd.Timedelta(hours=1))
                         & (up_games.tip_utc < now + pd.Timedelta(days=days_ahead))]
-    mk = open_prop_markets(stats)
+    mk = open_prop_markets(stats) if markets is None else markets
     if mk.empty or up_games.empty:
         return pd.DataFrame()
     up_rows = upcoming_player_rows(box, up_games)
