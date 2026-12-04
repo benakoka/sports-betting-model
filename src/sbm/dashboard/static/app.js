@@ -213,10 +213,16 @@ const betCost = (b) => (b.avg_price || 0) * (b.count || 0) + (b.fees || 0);
 function money(bet, win, betLabel = "Bet") {
   return `<div class="money"><div><small>${betLabel}</small><b class="num">${usd(bet)}</b></div><i>→</i><div><small>Wins if it hits</small><b class="num up">+${usd(win)}</b></div></div>`;
 }
-function openBet(b) {
+function orderCard(o) {
+  return `<div class="bet">${betPic(o, 40)}<div class="what">
+      <div class="t">${esc(betTitle(o))}</div>
+      ${money(o.reserved, Math.max(0, o.left - o.reserved), "Will bet")}
+      <div class="d sm">Waiting for ${cents(o.price)} or better${o.filled ? ` · ${o.filled} filled` : ""}${o.expires_ms ? ` · gives up ${esc(time(o.expires_ms))}` : ""}</div></div></div>`;
+}
+function openBet(b, inGame = false) {
   const bet = betCost(b), win = (b.count || 0) - bet;
   const now = b.value != null ? ` · worth ${usd(b.value)} now` : "";
-  return `<button class="bet" ${b.game_key ? `data-game="${esc(b.game_key)}"` : ""}>${betPic(b)}<div class="what">
+  return `<button class="bet" ${b.game_key && !inGame ? `data-game="${esc(b.game_key)}"` : ""}>${betPic(b)}<div class="what">
       <div class="t">${esc(betTitle(b))}</div>
       ${money(bet, win)}
       <div class="d">${betWhen(b)}</div>
@@ -273,10 +279,7 @@ function viewBets(d) {
     <div><b class="num">${st.win_rate != null ? Math.round(st.win_rate * 100) + "%" : "–"}</b><span>Win rate</span></div>
     <div><b class="num ${tone(st.roi)}">${st.roi != null ? (st.roi >= 0 ? "+" : "−") + Math.abs(st.roi * 100).toFixed(1) + "%" : "–"}</b><span>Return (ROI)</span></div>
     <div><b class="num">${usd(a.fees_paid)}</b><span>Kalshi fees</span></div></div>`;
-  if ((pp.orders || []).length) h += `<h2>Waiting to fill <span class="count">${pp.orders.length}</span></h2>` + pp.orders.map((o) => `<div class="bet">${betPic(o, 40)}<div class="what">
-      <div class="t">${esc(betTitle(o))}</div>
-      ${money(o.reserved, Math.max(0, o.left - o.reserved), "Will bet")}
-      <div class="d sm">Waiting for ${cents(o.price)} or better${o.filled ? ` · ${o.filled} filled` : ""}${o.expires_ms ? ` · gives up ${esc(time(o.expires_ms))}` : ""}</div></div></div>`).join("");
+  if ((pp.orders || []).length) h += `<h2>Waiting to fill <span class="count">${pp.orders.length}</span></h2>` + pp.orders.map(orderCard).join("");
   const totBet = pp.open.reduce((x, b) => x + betCost(b), 0);
   h += `<h2>Open bets <span class="count">${pp.open.length}</span></h2>` + (pp.open.length > 1 ? `<div class="small mut" style="margin:-4px 2px 10px">${usd(totBet)} bet in total</div>` : "") + (pp.open.map(openBet).join("") || `<div class="empty">No open bets. The bot bets when the model beats Kalshi's price by enough to cover fees.</div>`);
   if (pp.settled.length) h += `<h2>Settled <span class="count">${pp.settled.length}</span></h2>` + pp.settled.slice(0, S.allSettled ? 100 : 8).map(doneBet).join("") +
@@ -425,8 +428,21 @@ function gameSheet(key) {
   const news = S.gtab === "plays" ? S.d.news.filter((n) => [a.team.code, h.team.code].includes(n.team)).slice(0, 2) : [];
   return `<div class="strip">${strip}</div>
     <div class="board">${logo(a.team, 48)}${pts(a, "away", lostA)}<div class="mid">${mid}</div>${pts(h, "home", lostH)}${logo(h.team, 48)}</div>
+    ${myBets(key)}
     <div class="tabs2">${tabs.map(([k, l]) => `<button data-gtab="${esc(k)}" class="${S.gtab === k ? "on" : ""}">${esc(l)}</button>`).join("")}</div>
     ${g.state === "pre" && news.length ? news.map(newsCard).join("") : ""}${body}`;
+}
+// The paper bot's bets on one game (game lines and that game's player props).
+function myBets(key) {
+  const pp = S.d.paper && S.d.paper.exists ? S.d.paper : null;
+  if (!pp) return "";
+  const open = (pp.open || []).filter((b) => b.game_key === key), wait = (pp.orders || []).filter((o) => o.game_key === key);
+  const done = (pp.settled || []).filter((b) => b.game_key === key);
+  if (!open.length && !wait.length && !done.length) return "";
+  const n = open.length + wait.length, pnl = done.reduce((x, b) => x + (b.pnl || 0), 0);
+  return `<div class="mybets"><h2>Your bets on this game ${n ? `<span class="count">${n}</span>` : ""}</h2>
+    ${open.map((b) => openBet(b, true)).join("")}${wait.map(orderCard).join("")}${done.map(doneBet).join("")}
+    ${done.length > 1 ? `<div class="small mut" style="margin:-2px 2px 6px">Settled on this game: <b class="${tone(pnl)}">${susd(pnl)}</b></div>` : ""}</div>`;
 }
 async function loadDetail(key) {
   try {

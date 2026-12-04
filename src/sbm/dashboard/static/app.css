@@ -233,3 +233,4 @@ body.noscroll { overflow: hidden; }
 .log .lg.skip i { background: var(--mut); } .log .lg.warn i { background: var(--warn); }
 .papercard { margin-top: 6px; }
 .box.now .act { margin-top: 6px; font-size: 15px; line-height: 1.4; }
+.mybets { margin-top: 14px; } .mybets h2 { margin-top: 0; }
