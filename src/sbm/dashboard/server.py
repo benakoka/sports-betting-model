@@ -33,6 +33,7 @@ import json
 import logging
 import mimetypes
 import sqlite3
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -130,7 +131,11 @@ class App:
         h = data.health(con, self.db_path, self.growth, self.kalshi_key_expires_ms)
         h["live_feed"] = live_view.feed_status(con)
         h["prop_prices"] = {"markets": len(self.prices.markets), "last_ok_ms": self.prices.last_ok_ms,
-                            "last_error": self.prices.last_error}
+                            "last_error": self.prices.last_error, "players": len(self.prices.players)}
+        recent = [t for t in self.prices._player_failed.values() if time.time() - t < 3600]
+        if len(recent) >= 5:  # photos/names would fall back to initials: say so instead of failing quietly
+            h.setdefault("alerts", []).append(
+                {"level": "warn", "text": f"Couldn't load {len(recent)} player photos from Kalshi in the last hour."})
         return h
 
     def image(self, kind: str, name: str, initials: str) -> tuple[bytes, str]:
@@ -138,7 +143,10 @@ class App:
         try:
             if kind == "team":
                 return self.images.team_logo(name, live_view.team_logo_url(con, name))
-            return self.images.player_headshot(name, initials, live_view.player_image_url(con, name, self.prices))
+            url = live_view.player_image_url(con, name, self.prices)
+            if not url:  # not looked up yet (e.g. just after a restart): ask Kalshi now
+                url = (self.prices.lookup_player(name) or {}).get("image_url")
+            return self.images.player_headshot(name, initials, url)
         finally:
             con.close()
 
@@ -257,7 +265,8 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                 self._send(404, b"not found", "text/plain")
                 return
             # Real images are immutable; fallbacks are retried after a while.
-            cache = "max-age=604800" if ctype == "image/png" else "max-age=3600"
+            # Initials stand-ins are re-asked soon so a real photo replaces them quickly.
+            cache = "max-age=300" if ctype == "image/svg+xml" else "max-age=604800"
             self._send(200, body, ctype, cache)
 
         def do_GET(self) -> None:  # noqa: N802
