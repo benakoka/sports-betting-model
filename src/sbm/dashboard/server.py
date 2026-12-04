@@ -138,7 +138,7 @@ class App:
         try:
             if kind == "team":
                 return self.images.team_logo(name, live_view.team_logo_url(con, name))
-            return self.images.player_headshot(name, initials, live_view.player_image_url(con, name))
+            return self.images.player_headshot(name, initials, live_view.player_image_url(con, name, self.prices))
         finally:
             con.close()
 

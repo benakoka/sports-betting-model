@@ -1,7 +1,8 @@
 // Keeps the app shell available offline so the home-screen icon always opens.
 // API calls always go to the network: stale prices would be worse than none.
-const SHELL = "sbm-shell-v8";
-const FILES = ["/", "/app.js?v=8", "/app.css?v=8", "/manifest.webmanifest", "/icon-192.png"];
+// v9: app shell scroller
+const SHELL = "sbm-shell-v9";
+const FILES = ["/", "/app.js?v=9", "/app.css?v=9", "/manifest.webmanifest", "/icon-192.png"];
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(SHELL).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
 });
