@@ -42,6 +42,8 @@ class PredictionRefresher(threading.Thread):
             ("game model", [sys.executable, "-m", "sbm.cli", "model", "predict", "--days", "1.5"], game_every_s),
             ("prop model", [sys.executable, "-m", "sbm.cli", "model", "props-predict", "--days", "1.5"],
              props_every_s),
+            # score yesterday's settled predictions against Kalshi (cheap; reruns are idempotent)
+            ("scorecard", [sys.executable, "-m", "sbm.cli", "model", "scorecard", "--days", "3"], 6 * 3600),
         ]
         self.last_run: dict[str, float] = {}
         self.lookahead_h = lookahead_h
@@ -74,14 +76,15 @@ class PredictionRefresher(threading.Thread):
                     if time.monotonic() - self.last_run.get(name, -1e9) < every:
                         continue
                     self.last_run[name] = time.monotonic()
-                    self._run(name, cmd)
+                    # the scorecard is optional: never let it hold up prediction refreshes
+                    self._run(name, cmd, timeout=300 if name == "scorecard" else 3600)
             self.stop.wait(60)
 
-    def _run(self, name: str, cmd: list[str]) -> None:
+    def _run(self, name: str, cmd: list[str], timeout: float = 3600) -> None:
         log.info("refreshing %s predictions", name)
         t = time.monotonic()
         try:
-            p = subprocess.run(["nice", "-n", "10", *cmd], capture_output=True, text=True, timeout=3600,
+            p = subprocess.run(["nice", "-n", "10", *cmd], capture_output=True, text=True, timeout=timeout,
                                env=os.environ | {"SBM_DB_PATH": str(self.db_path)})
             tail = (p.stdout or "").strip().splitlines()[-1:] + (p.stderr or "").strip().splitlines()[-3:]
             if p.returncode == 0:

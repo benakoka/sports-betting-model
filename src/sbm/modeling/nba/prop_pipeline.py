@@ -51,7 +51,7 @@ def match_players(mk: pd.DataFrame, feat: pd.DataFrame) -> pd.DataFrame:
 def build_eval_rows(stats: list[str], seasons=(2026, 2027)) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Returns (feat, rows). rows = one per Kalshi prop market whose player
     played, with outcome y (1 = YES won) and the realised stat."""
-    box = P.load_box(list(range(2019, max(seasons) + 1)))
+    box = P.add_missing_absences(P.load_box(list(range(2019, max(seasons) + 1))))
     feat = P.build_features(box)
     mk = PM.load_prop_markets(stats)
     mk = PM.attach_games(mk, list(seasons))
@@ -227,6 +227,31 @@ def current_rosters(box: pd.DataFrame) -> pd.DataFrame:
     return r
 
 
+RETURN_STATUSES = {"probable", "available", "questionable", "removed"}
+
+
+def _expected_to_play(r, aid: int, a) -> bool:
+    """Will this player play tonight? r = his row from the team's last game.
+
+    Played last game: yes, unless tonight's report or lineup rules him out.
+    Sat last game: the report and lineups only list injured / inactive players,
+    so "not listed" does not mean "back": a healthy scratch (coach's decision)
+    is never on the report and is listed as active bench. He counts as back
+    only with positive evidence: starting tonight, cleared on the report
+    (probable / available / questionable / dropped off it), or listed active
+    tonight after an absence that wasn't a coach's decision."""
+    if a is None:
+        return bool(r.played)
+    if aid in a.sits:
+        return False
+    if bool(r.played):
+        return True
+    if aid in a.starters or a.statuses.get(aid) in RETURN_STATUSES:
+        return True
+    coach = "coach" in str(getattr(r, "reason", "") or "").lower()
+    return aid in a.listed and not coach
+
+
 def upcoming_player_rows(box: pd.DataFrame, games: pd.DataFrame, avail: dict | None = None) -> pd.DataFrame:
     """Placeholder box rows for games not played yet: each team's roster
     from its most recent game, stats unknown (NaN). Appending these to the
@@ -258,10 +283,7 @@ def upcoming_player_rows(box: pd.DataFrame, games: pd.DataFrame, avail: dict | N
                 continue
             for r in tr.itertuples():
                 aid = int(r.athlete_id)
-                if a is not None and a.report_in:
-                    played = aid not in a.sits
-                else:
-                    played = bool(r.played) and not (a is not None and aid in a.sits)
+                played = _expected_to_play(r, aid, a)
                 if a is not None and a.lineup_known:
                     starter = aid in a.starters
                 else:
@@ -302,7 +324,9 @@ def predict_open_props(stats: list[str], *, days_ahead: float = 2.0, now: pd.Tim
     from . import data as D
 
     season = D.current_season()
-    box = P.load_box(list(range(train_from_season - 1, season + 1)))
+    # Absent players get rows (ESPN omits most of them): +0.0005 ladder log
+    # loss in the walk-forward test, better in 19 of 25 month x stat cells.
+    box = P.add_missing_absences(P.load_box(list(range(train_from_season - 1, season + 1))))
     up_games = D.load_upcoming(season)
     now = now if now is not None else pd.Timestamp.now(tz="UTC")
     up_games = up_games[(up_games.tip_utc > now - pd.Timedelta(hours=1))

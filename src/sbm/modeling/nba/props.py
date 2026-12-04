@@ -53,7 +53,7 @@ BOX_COLS = ["game_id", "season", "season_type", "game_date_time", "athlete_id",
             "team_id", "opponent_team_id", "home_away", "minutes", "points", "rebounds",
             "assists", "three_point_field_goals_made", "steals", "blocks",
             "field_goals_attempted", "free_throws_attempted", "turnovers", "starter",
-            "did_not_play", "active", "team_score", "opponent_team_score"]
+            "did_not_play", "reason", "active", "team_score", "opponent_team_score"]
 
 
 def load_box(seasons: list[int]) -> pd.DataFrame:
@@ -62,7 +62,8 @@ def load_box(seasons: list[int]) -> pd.DataFrame:
         p = _season_file("player_box", s)
         if p is None:
             continue
-        df = pd.read_parquet(p)
+        from .data import _append_fill, espn_fill
+        df = _append_fill(pd.read_parquet(p), espn_fill(s)[1], ["game_id", "athlete_id"])
         frames.append(df[[c for c in BOX_COLS if c in df.columns]])
     b = pd.concat(frames, ignore_index=True)
     b = b[b.team_id.isin(NBA_TEAM_IDS) & b.opponent_team_id.isin(NBA_TEAM_IDS)]
@@ -77,6 +78,70 @@ def load_box(seasons: list[int]) -> pd.DataFrame:
     b["is_home"] = (b.home_away == "home").astype(int)
     b = b.drop_duplicates(["game_id", "athlete_id"])
     return b.sort_values(["tip_utc", "game_id"]).reset_index(drop=True)
+
+
+def add_missing_absences(b: pd.DataFrame, *, window: int = 10) -> pd.DataFrame:
+    """ESPN's box score (and so the hoopR mirror) usually has no row at all
+    for a player who sat with an injury: about 13 of 15 roster players appear.
+    Without a row the absence is invisible, so "teammate out" features miss
+    most absences, and a player's recent rates from games a star sat look like
+    his normal role.
+
+    This adds a did-not-play row (played=False, stats 0, `synth`=True) for
+    every player who played for the team within its last `window` games and
+    has no row in this team game, until he appears again (for any team).
+    Uses only earlier games, so it never leaks the future."""
+    b = b.copy()
+    b["synth"] = False
+    tg = (b[["game_id", "team_id", "tip_utc", "season", "season_type", "opponent_team_id",
+             "home_away", "is_home"]].drop_duplicates(["game_id", "team_id"])
+          .sort_values(["tip_utc", "game_id"]))
+    played = b[b.played][["game_id", "team_id", "athlete_id"]]
+    rows_by_tg = b.groupby(["game_id", "team_id"]).athlete_id.agg(set).to_dict()
+    played_by_tg = played.groupby(["game_id", "team_id"]).athlete_id.agg(set).to_dict()
+    info = b.sort_values("tip_utc").groupby("athlete_id")[
+        ["athlete_display_name", "athlete_jersey", "athlete_position_abbreviation"]].last()
+    last_team: dict[int, int] = {}            # athlete -> team of his latest row
+    recent: dict[int, dict[int, int]] = {}     # team -> {athlete: team-game index last played}
+    n_games: dict[int, int] = {}
+    new_rows = []
+    for r in tg.itertuples(index=False):
+        key = (r.game_id, r.team_id)
+        idx = n_games.get(r.team_id, 0)
+        present = rows_by_tg.get(key, set())
+        rec = recent.setdefault(r.team_id, {})
+        for aid, last_idx in list(rec.items()):
+            if idx - last_idx > window or last_team.get(aid) != r.team_id:
+                rec.pop(aid)
+                continue
+            if aid not in present:
+                new_rows.append({"game_id": r.game_id, "team_id": r.team_id, "athlete_id": aid,
+                                 "tip_utc": r.tip_utc, "season": r.season, "season_type": r.season_type,
+                                 "opponent_team_id": r.opponent_team_id, "home_away": r.home_away,
+                                 "is_home": r.is_home})
+        for aid in present:
+            last_team[aid] = r.team_id
+        for aid in played_by_tg.get(key, ()):
+            rec[aid] = idx
+        n_games[r.team_id] = idx + 1
+    if not new_rows:
+        return b
+    add = pd.DataFrame(new_rows)
+    add = add.join(info, on="athlete_id")
+    add["game_date_time"] = add.tip_utc
+    for c in ["minutes"] + BASE_STATS:
+        add[c] = 0.0
+    add["starter"] = False
+    add["played"] = False
+    add["did_not_play"] = True
+    add["synth"] = True
+    for c in ("team_score", "opponent_team_score"):
+        if c in b:
+            add = add.merge(b[["game_id", "team_id", c]].drop_duplicates(["game_id", "team_id"]),
+                            on=["game_id", "team_id"], how="left")
+    out = pd.concat([b, add[[c for c in b.columns if c in add.columns]]], ignore_index=True)
+    out["synth"] = out.synth.fillna(False).astype(bool)
+    return out.sort_values(["tip_utc", "game_id"]).reset_index(drop=True)
 
 
 # ----------------------------------------------------------------- features
