@@ -98,3 +98,57 @@ def impacts(conn: sqlite3.Connection, since_ms: int, kinds: tuple[str, ...] = ("
     for i in ids:
         out.extend(event_impact(conn, i, move))
     return out
+
+
+# -- which source was first? ----------------------------------------------------
+
+_NORMAL = {
+    "inactive": "out", "out": "out", "doubtful": "doubtful", "questionable": "questionable",
+    "day-to-day": "questionable", "game_time_decision": "questionable", "probable": "available",
+    "available": "available", "starting": "starting",
+}
+
+
+def source_race(conn: sqlite3.Connection, since_ms: int, window_s: int = 6 * 3600) -> tuple[list[dict], list[dict]]:
+    """Group the same news (player + status) across sources and measure who saw it first.
+
+    Returns (stories, per_source_summary). A story is every event for one
+    player with the same normalised status within `window_s` of the first.
+    Lags are on our own receive clock (detected_ms), which is what matters
+    for trading.
+    """
+    from statistics import median
+
+    from .names import name_key
+
+    rows = conn.execute(
+        "SELECT source, player, status, detected_ms, ts_ms, headline FROM news_events"
+        " WHERE is_baseline = 0 AND player IS NOT NULL AND status IS NOT NULL AND detected_ms >= ?"
+        " ORDER BY detected_ms",
+        (since_ms,),
+    ).fetchall()
+    open_stories: dict[tuple[str, str], dict] = {}
+    stories: list[dict] = []
+    for source, player, status, detected, ts, headline in rows:
+        norm = _NORMAL.get(status)
+        if not norm:
+            continue
+        key = (name_key(player), norm)
+        st = open_stories.get(key)
+        if st is None or detected - st["first_detected_ms"] > window_s * 1000:
+            st = {"player": player, "status": norm, "first_source": source, "first_detected_ms": detected,
+                  "first_headline": headline, "lags_s": {source: 0.0}}
+            open_stories[key] = st
+            stories.append(st)
+        elif source not in st["lags_s"]:
+            st["lags_s"][source] = (detected - st["first_detected_ms"]) / 1000
+    summary = []
+    sources = sorted({s for st in stories for s in st["lags_s"]})
+    for s in sources:
+        lags = [st["lags_s"][s] for st in stories if s in st["lags_s"]]
+        summary.append({
+            "source": s, "stories": len(lags),
+            "first": sum(1 for st in stories if st["first_source"] == s),
+            "median_lag_s": median(lags) if lags else None,
+        })
+    return stories, summary

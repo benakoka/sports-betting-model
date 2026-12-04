@@ -8,6 +8,7 @@
   sbm news recent [-n N]         latest news events
   sbm news link [--hours H]      (re)link news events to Kalshi markets
   sbm news impact [--hours H]    Kalshi mid-price moves around each news event (CSV)
+  sbm news race [--hours H]      which source reported each injury/lineup change first
 """
 
 from __future__ import annotations
@@ -122,6 +123,16 @@ def _news_cmd(args, settings: Settings) -> None:
                 w.writerows(rows)
             else:
                 print("no linked news events with price data in that window", file=sys.stderr)
+        elif args.news_cmd == "race":
+            from .news.impact import source_race
+
+            since = int((time.time() - args.hours * 3600) * 1000)
+            stories, summary = source_race(store.conn, since)
+            print(f"{len(stories)} stories (player + status) in the last {args.hours:g} h\n")
+            print(f"{'source':<20}{'stories':>8}{'first':>7}{'median lag':>12}")
+            for r in summary:
+                lag = f"{r['median_lag_s']:.0f}s" if r["median_lag_s"] is not None else "-"
+                print(f"{r['source']:<20}{r['stories']:>8}{r['first']:>7}{lag:>12}")
     finally:
         store.close()
 
@@ -147,6 +158,8 @@ def main(argv: list[str] | None = None) -> int:
     nimp = nsub.add_parser("impact", help="price moves around news events, as CSV")
     nimp.add_argument("--hours", type=float, default=24)
     nimp.add_argument("--move", type=float, default=0.02, help="mid move that counts as a reaction")
+    nrace = nsub.add_parser("race", help="which source was first, per story")
+    nrace.add_argument("--hours", type=float, default=168)
     args = parser.parse_args(argv)
 
     _setup_logging(args.verbose)

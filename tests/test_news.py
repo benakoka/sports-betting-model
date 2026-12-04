@@ -12,7 +12,11 @@ from sbm.news.models import NewsEvent
 from sbm.news.names import last_first_to_display, name_key
 from sbm.news.sources import injury_report as ir
 from sbm.news.sources.base import ET
-from sbm.news.sources.bluesky import BlueskySource, PlayerIndex, infer_status
+from sbm.news.sources.bluesky import BlueskySource, infer_status
+from sbm.news.sources.rotowire import RotowireSource
+from sbm.news.sources.rss import RssSource
+from sbm.news.tagging import PlayerIndex, Tagger
+from sbm.news.impact import source_race
 from sbm.news.sources.espn import EspnInjuriesSource
 from sbm.news.sources.injury_report_pdf import parse_report
 from sbm.news.sources.lineups import LineupsSource
@@ -193,6 +197,7 @@ async def test_espn(db):
 # -- bluesky ------------------------------------------------------------------
 
 def test_infer_status_and_index():
+    assert infer_status("Larsson won't return Thursday") == "out"
     assert infer_status("Damian Lillard has been ruled out vs. Utah") == "out"
     assert infer_status("Harden is questionable") == "questionable"
     assert infer_status("Giannis will play tonight") == "available"
@@ -203,26 +208,100 @@ def test_infer_status_and_index():
     assert idx.match("Brown is out") == (None, None)  # ambiguous last name
 
 
-async def test_bluesky(db):
+def _jet(did, rkey, text, created, reply=False, time_us=1):
+    rec = {"text": text, "createdAt": created}
+    if reply:
+        rec["reply"] = {"parent": {}}
+    return json.dumps({"did": did, "time_us": time_us, "kind": "commit", "commit": {
+        "operation": "create", "collection": "app.bsky.feed.post", "rkey": rkey, "record": rec}})
+
+
+def test_bluesky_jetstream_messages(db):
+    src = BlueskySource(db, http=None, handles=("shamsbot.bsky.social",))
+    src.did_to_handle = {"did:plc:shams": "shamsbot.bsky.social"}
+    e = src.handle_message(_jet("did:plc:shams", "a2", "Damian Lillard has been ruled out tonight, sources say.",
+                                "2026-12-04T01:00:00Z", time_us=1796350000000000), 1796350001000)
+    assert (e.kind, e.status, e.detail) == ("social", "out", "inferred")
+    assert e.url == "https://bsky.app/profile/shamsbot.bsky.social/post/a2"
+    assert e.ts_ms == int(datetime.fromisoformat("2026-12-04T01:00:00+00:00").timestamp() * 1000)
+    # duplicate after a reconnect replay, replies and repost notices are dropped
+    assert src.handle_message(_jet("did:plc:shams", "a2", "x", "2026-12-04T01:00:00Z"), 2) is None
+    assert src.handle_message(_jet("did:plc:shams", "a3", "lol", "2026-12-04T01:00:00Z", reply=True), 2) is None
+    assert src.handle_message(_jet("did:plc:shams", "a4", "\U0001F501 Reposted @x", "2026-12-04T01:00:00Z"), 2) is None
+    # cursor is kept and rewound a little on reconnect
+    assert "cursor=1796349995000000" in src.stream_url("jetstream2.us-east.bsky.network")
+    assert "wantedDids=did%3Aplc%3Ashams" in src.stream_url("h")
+    src._save_cursor_and_prune()
+    assert BlueskySource(db, http=None).state["__cursor__"]["time_us"] == 1796350000000000
+
+
+def test_tagger(db):
     import time
     db.insert_events([NewsEvent("nba", "nba_lineups", "lineup", int(time.time() * 1000), player="Damian Lillard",
                                 team="POR")])
-    from sbm.news.sources.bluesky import FEED_URL
+    ev = NewsEvent("nba", "bluesky", "social", 1, headline="Portland's Damian Lillard (calf) will not play")
+    Tagger(db).tag(ev)
+    assert (ev.player, ev.team) == ("Damian Lillard", "POR")
+    ev2 = NewsEvent("nba", "realgm", "news", 1, headline="Kings Fire Doug Christie")
+    Tagger(db).tag(ev2)
+    assert (ev2.player, ev2.team) == (None, "SAC")
 
-    def feed(posts):
-        return json.dumps({"feed": [{"post": {"uri": f"at://did:x/app.bsky.feed.post/{u}", "indexedAt": t,
-                                              "record": {"text": txt, "createdAt": t}}} for u, txt, t in posts]}).encode()
-    url = FEED_URL.format(actor="shamsbot.bsky.social")
-    routes = {url: (200, feed([("a1", "old news", "2026-12-03T10:00:00Z")]), {})}
+
+ROTO_PAGE = (b'<html><script id="__NEXT_DATA__" type="application/json">' + json.dumps({"props": {"pageProps": {
+    "latestNews": [{
+        "Id": "542316", "DateTime": "2026-12-03T18:04:51-08:00", "LastEdited": None, "Priority": "2",
+        "Headline": "Questionable to return vs. Washington",
+        "Notes": "Larsson is questionable to return to Thursday's game against the Wizards due to a right ankle sprain.",
+        "Injury": {"Status": "QUESTIONABLE", "Type": "Ankle"},
+        "Player": {"FirstName": "Pelle", "LastName": "Larsson", "NBAId": "1641796", "InjuryStatus": "QUESTIONABLE",
+                   "Link": "https://www.rotowire.com/basketball/player/pelle-larsson-6013"},
+        "Team": {"Code": "MIA"}}]}}}).encode() + b"</script></html>")
+
+
+async def test_rotowire(db):
+    from sbm.news.sources.rotowire import URL
+    routes = {URL: (200, ROTO_PAGE, {})}
     async with mock_http(routes) as http:
-        src = BlueskySource(db, http)
-        assert all(e.is_baseline for e in await src.poll())
-        routes[url] = (200, feed([("a2", "Portland's Damian Lillard has been ruled out tonight, sources tell ESPN.",
-                                   "2026-12-04T01:00:00Z"), ("a1", "old news", "2026-12-03T10:00:00Z")]), {})
+        src = RotowireSource(db, http)
+        src.baseline_pending = False
         (e,) = await src.poll()
-        assert (e.player, e.team, e.status, e.kind) == ("Damian Lillard", "POR", "out", "social")
-        assert e.url.endswith("/post/a2")
+        assert (e.player, e.team, e.status, e.player_id) == ("Pelle Larsson", "MIA", "questionable", "1641796")
+        assert e.ts_ms == int(datetime.fromisoformat("2026-12-03T18:04:51-08:00").timestamp() * 1000)
         assert await src.poll() == []
+        routes[URL] = (200, ROTO_PAGE.replace(b'"LastEdited": null', b'"LastEdited": "2026-12-03T18:09:00-08:00"'), {})
+        (edited,) = await src.poll()
+        assert edited.raw["edited"] is True
+
+
+RSS = b"""<?xml version="1.0"?><rss version="2.0"><channel><title>RealGM</title>
+<item><title>Doug Christie Fired As Head Coach Of Kings</title><link>https://basketball.realgm.com/wiretap/288483/x</link>
+<pubDate>Thu, 03 Dec 2026 12:02:48 EST</pubDate><guid>https://basketball.realgm.com/wiretap/288483/x</guid></item>
+</channel></rss>"""
+
+
+async def test_rss(db):
+    from sbm.news.sources.rss import REALGM_WIRETAP
+    async with mock_http({REALGM_WIRETAP: (200, RSS, {})}) as http:
+        src = RssSource(db, http)
+        (e,) = await src.poll()
+        assert e.is_baseline and e.ts_ms == int(datetime.fromisoformat("2026-12-03T12:02:48-05:00").timestamp() * 1000)
+        assert await src.poll() == []
+
+
+def test_source_race(db):
+    t = 1_800_000_000_000
+    db.insert_events([
+        NewsEvent("nba", "bluesky", "social", t, player="Damian Lillard", status="out", headline="a"),
+        NewsEvent("nba", "rotowire", "injury", t + 40_000, player="Damian Lillard", status="out", headline="b"),
+        NewsEvent("nba", "nba_lineups", "lineup", t + 600_000, player="Damian Lillard", status="inactive", headline="c"),
+        NewsEvent("nba", "rotowire", "injury", t + 5_000, player="Scoot Henderson", status="questionable", headline="d"),
+    ])
+    stories, summary = source_race(db.conn, 0)
+    assert len(stories) == 2
+    lill = next(s for s in stories if s["player"] == "Damian Lillard")
+    assert lill["first_source"] == "bluesky" and lill["lags_s"] == {"bluesky": 0, "rotowire": 40, "nba_lineups": 600}
+    by = {r["source"]: r for r in summary}
+    assert by["rotowire"]["first"] == 1 and by["rotowire"]["stories"] == 2
 
 
 # -- linking and impact ---------------------------------------------------------

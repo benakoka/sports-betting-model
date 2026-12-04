@@ -13,11 +13,14 @@ from .sources.bluesky import BlueskySource
 from .sources.espn import EspnInjuriesSource
 from .sources.injury_report import InjuryReportSource
 from .sources.lineups import LineupsSource
+from .sources.rotowire import RotowireSource
+from .sources.rss import RssSource
 from .store import NewsStore
+from .tagging import Tagger
 
 log = logging.getLogger(__name__)
 
-ALL_SOURCES = ("injury_report", "lineups", "espn", "bluesky")
+ALL_SOURCES = ("injury_report", "lineups", "rotowire", "espn", "bluesky", "realgm")
 
 
 def build_sources(store: NewsStore, http: httpx.AsyncClient, names: list[str],
@@ -28,6 +31,10 @@ def build_sources(store: NewsStore, http: httpx.AsyncClient, names: list[str],
             out.append(InjuryReportSource(store, http))
         elif n == "lineups":
             out.append(LineupsSource(store, http))
+        elif n == "rotowire":
+            out.append(RotowireSource(store, http))
+        elif n == "realgm":
+            out.append(RssSource(store, http))
         elif n == "espn":
             out.append(EspnInjuriesSource(store, http))
         elif n == "bluesky":
@@ -42,6 +49,7 @@ class NewsWatcher:
     def __init__(self, store: NewsStore, sources: list[Source]):
         self.store = store
         self.sources = sources
+        self.tagger = Tagger(store)
         self._stop = asyncio.Event()
 
     def stop(self) -> None:
@@ -50,6 +58,12 @@ class NewsWatcher:
     def record(self, events) -> None:
         if not events:
             return
+        for e in events:
+            if not e.player or not e.team:
+                try:
+                    self.tagger.tag(e)
+                except Exception:
+                    log.exception("tagging failed")
         ids = self.store.insert_events(events)
         for i, e in zip(ids, events):
             if not e.is_baseline:
@@ -65,6 +79,9 @@ class NewsWatcher:
             log.info("[%s] recorded %d baseline rows (first run)", events[0].source, n_base)
 
     async def _loop(self, src: Source) -> None:
+        if hasattr(src, "stream"):  # push sources (Bluesky Jetstream)
+            await src.stream(self.record, self._stop)
+            return
         backoff = 5.0
         while not self._stop.is_set():
             try:
