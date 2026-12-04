@@ -65,9 +65,10 @@ sudo -u sbm "$APP/.venv/bin/pip" install -q "$APP"
 echo "== systemd services"
 cp "$APP/deploy/sbm-logger.service" /etc/systemd/system/sbm-logger.service
 cp "$APP/deploy/sbm-news.service" /etc/systemd/system/sbm-news.service
+cp "$APP/deploy/sbm-dashboard.service" /etc/systemd/system/sbm-dashboard.service
 systemctl daemon-reload
-systemctl enable sbm-logger sbm-news
-systemctl restart sbm-logger sbm-news
+systemctl enable sbm-logger sbm-news sbm-dashboard
+systemctl restart sbm-logger sbm-news sbm-dashboard
 
 echo "== Kalshi reachability from this server"
 curl -s -o /dev/null -w "exchange/status HTTP %{http_code}\n" https://external-api.kalshi.com/trade-api/v2/exchange/status || true
@@ -77,4 +78,5 @@ systemctl --no-pager status sbm-logger | head -15
 journalctl -u sbm-logger --no-pager -n 30
 systemctl --no-pager status sbm-news | head -10
 sudo -u sbm bash -c "cd $APP && .venv/bin/sbm news status"
+curl -s -o /dev/null -w "dashboard HTTP %{http_code}\n" http://127.0.0.1:8080/api/health || true
 echo "== done"
