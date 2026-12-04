@@ -76,14 +76,15 @@ class PredictionRefresher(threading.Thread):
                     if time.monotonic() - self.last_run.get(name, -1e9) < every:
                         continue
                     self.last_run[name] = time.monotonic()
-                    self._run(name, cmd)
+                    # the scorecard is optional: never let it hold up prediction refreshes
+                    self._run(name, cmd, timeout=300 if name == "scorecard" else 3600)
             self.stop.wait(60)
 
-    def _run(self, name: str, cmd: list[str]) -> None:
+    def _run(self, name: str, cmd: list[str], timeout: float = 3600) -> None:
         log.info("refreshing %s predictions", name)
         t = time.monotonic()
         try:
-            p = subprocess.run(["nice", "-n", "10", *cmd], capture_output=True, text=True, timeout=3600,
+            p = subprocess.run(["nice", "-n", "10", *cmd], capture_output=True, text=True, timeout=timeout,
                                env=os.environ | {"SBM_DB_PATH": str(self.db_path)})
             tail = (p.stdout or "").strip().splitlines()[-1:] + (p.stderr or "").strip().splitlines()[-3:]
             if p.returncode == 0:
