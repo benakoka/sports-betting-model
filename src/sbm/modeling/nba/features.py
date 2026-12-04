@@ -156,10 +156,15 @@ def _player_rows(pb: pd.DataFrame) -> dict[tuple[int, int], list[tuple]]:
 
 def build_features(games: pd.DataFrame, player_box: pd.DataFrame | None = None,
                    upcoming: pd.DataFrame | None = None,
-                   cfg: FeatureConfig | None = None) -> pd.DataFrame:
+                   cfg: FeatureConfig | None = None,
+                   expected_sits: dict | None = None) -> pd.DataFrame:
     """games: output of data.load_games (completed games).
     upcoming: optional data.load_upcoming() rows; they get features from the
     state after the last completed game (no result columns).
+    expected_sits: {(game_id, team_id): set of athlete ids} from tonight's
+    injury report (availability.py). For those upcoming team-games the *_tip
+    features use the expected lineup (recent roster minus who sits) instead
+    of falling back to the previous game's lineup.
     Returns one row per game with features and (for completed games) results."""
     cfg = cfg or FeatureConfig()
     elo = Elo(k=cfg.elo_k, home_adv=cfg.elo_home_adv, revert=cfg.elo_revert)
@@ -216,7 +221,15 @@ def build_features(games: pd.DataFrame, player_box: pd.DataFrame | None = None,
                     full = pm.strength(rot)
                     lag = pm.strength([p for p in rot if p in t.last_lineup]) if t.last_lineup else full
                     played = lineups.get((int(r.game_id), tid))
-                    tip = pm.strength([x[0] for x in played]) if played else lag
+                    sits = (expected_sits or {}).get((int(r.game_id), tid))
+                    if played:
+                        tip = pm.strength([x[0] for x in played])
+                    elif sits is not None:
+                        recent = [p for p in pm.roster[tid]
+                                  if t.game_index - pm.players[p].last_team_game <= 30]
+                        tip = pm.strength([p for p in recent if p not in sits])
+                    else:
+                        tip = lag
                     for j, metric in enumerate(("gs", "pm")):
                         f[f"{metric}_full_{side}"] = full[j]
                         f[f"{metric}_lag_{side}"] = lag[j] - full[j]
