@@ -82,6 +82,7 @@ src/sbm/
   venues/base.py     Venue interface: everything venue-specific goes behind it
   venues/kalshi/     Kalshi adapter: auth, REST, websocket, payload parsing
   news/              news watcher (see below)
+  live/              live game feed: scores, box scores, play-by-play (see below)
 deploy/              systemd units for an always-on server
 ```
 
@@ -97,7 +98,6 @@ Vultr, roughly $5–10/month). Budget ~40 GB of disk: a test run wrote about
 25 MB per hour of live games in polling mode, and streaming writes more.
 `deploy/sbm-logger.service` runs it under systemd with automatic restarts.
 
-<<<<<<< HEAD
 ## Phone dashboard
 
 `sbm dashboard` serves a small read-only web app (standard library only, no
@@ -134,7 +134,6 @@ addresses are refused as a second guard.
 
 Optional `.env`: `SBM_KALSHI_KEY_EXPIRES=2026-12-11T03:22:00Z` shows a
 reminder two days before Kalshi's location check on the API key lapses.
-=======
 ## News watcher
 
 `sbm news run` (systemd unit `sbm-news`) runs next to the logger and records
@@ -169,4 +168,52 @@ sbm news link --hours 72   # re-link events after new markets (props) are discov
 Not included: X (paid API, pay-per-use), Unabated / Tabs (paid Discord
 alerts), Reddit (needs OAuth), PrizePicks and Underdog (block scripts).
 `sbm news race` is how we decide whether a paid feed would be worth it.
->>>>>>> origin/main
+
+## Live game feed
+
+`sbm live run` (systemd unit `sbm-live`) records live scores, player box
+scores and play-by-play for every NBA game, from 20 minutes before tip until
+45 minutes after the final, into the same SQLite file. Every row carries the
+server receive time (`recv_ms`) so it lines up with the order book stream for
+in-game backtests. It never places orders.
+
+Sources:
+
+- **Kalshi live data** (the feed the Kalshi app shows; provider TXOdds). One
+  `GET /live_data/batch?include_player_stats=true` call per second covers every
+  live game: score, period, clock, possession, last play, and a full player box
+  score (points, rebounds, assists, 3s, steals, blocks, minutes, fouls, FG/FT).
+  Player ids are the same ids prop markets use (`custom_strike.basketball_player`),
+  so a stat line joins to its props with no name matching. When the last play
+  id changes, `/live_data/milestone/{id}/game_stats` returns the play-by-play.
+- **ESPN game summary** every 10 s, stored as source `espn`, as a cross-check.
+  Kalshi settles props on ESPN / league numbers, and ESPN picks up official
+  stat corrections that Kalshi's live box score may not (seen once in 588
+  settled props checked).
+
+| Table | Contents |
+|---|---|
+| `live_games` | One row per game (`game_key` = Kalshi key like `26DEC03UTAPOR`): latest score, period, clock, status |
+| `live_game_updates` | Every change of score / clock / status, per source |
+| `live_plays` | Play-by-play with the provider's timestamp (`wall_ms`) and ours (`recv_ms`) |
+| `live_player_stats` | Latest box score line per player, per source |
+| `live_stat_changes` | Every change of a player's stat, with receive time |
+| `live_players`, `live_teams` | Names, jersey, headshot and logo URLs from Kalshi |
+| `live_prop_lines` | Each prop market's player, stat and line (`YES` if stat >= line) |
+| `live_prop_progress` (view) | Each prop line next to the player's current stat |
+
+```bash
+sbm live status                    # feed health and row counts
+sbm live games                     # tracked games, score and clock
+sbm live box 26DEC03UTAPOR         # box score (--source espn for ESPN's)
+sbm live props 26DEC03UTAPOR       # every prop line vs the player's current stat
+sbm live latency --hours 24        # feed lag and how fast prices react to baskets
+sbm live run --track KXNBAGAME-26DEC03UTAPOR   # also backfill a game that just ended
+```
+
+**Speed matters more than anything here.** Kalshi's moneyline finishes most of
+its reaction to a made basket within 1 to 2 seconds of the provider's own
+timestamp for the play (measured on two games' trades, Dec 2026). A free feed
+that reaches us a few seconds later is fine for showing the game, but a
+strategy can't assume it sees plays before the market does. `sbm live latency`
+measures this on our own data.

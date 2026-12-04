@@ -10,6 +10,12 @@
   sbm news link [--hours H]      (re)link news events to Kalshi markets
   sbm news impact [--hours H]    Kalshi mid-price moves around each news event (CSV)
   sbm news race [--hours H]      which source reported each injury/lineup change first
+  sbm live run [--duration S]    start the live game feed (scores, box scores, play-by-play)
+  sbm live status                live feed health and row counts
+  sbm live games                 tracked games with score and clock
+  sbm live box GAME [--source S] player box score, e.g. sbm live box 26DEC03UTAPOR
+  sbm live props GAME            each prop line with the player's current stat
+  sbm live latency [--hours H]   feed lag and how fast Kalshi prices react to baskets
 """
 
 from __future__ import annotations
@@ -138,6 +144,73 @@ def _news_cmd(args, settings: Settings) -> None:
         store.close()
 
 
+async def _live_run(settings: Settings, duration: float | None) -> None:
+    from .live.service import LiveFeed
+    from .live.store import LiveStore
+
+    store = LiveStore(settings.db_path)
+    feed = LiveFeed(settings, store)
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, feed.stop)
+        except NotImplementedError:
+            pass
+    logging.getLogger(__name__).info("live feed started (sports: %s)", ", ".join(feed.sports))
+    try:
+        await feed.run(duration)
+    finally:
+        await feed.close()
+        print(json.dumps(store.counts(), indent=2))
+        store.close()
+
+
+def _live_cmd(args, settings: Settings) -> None:
+    from .live.store import LiveStore
+
+    store = LiveStore(settings.db_path)
+    conn = store.conn
+    try:
+        if args.live_cmd == "status":
+            print(json.dumps({"rows": store.counts(), "feeds": store.feed_status()}, indent=2))
+        elif args.live_cmd == "games":
+            for g in store.games():
+                tip = datetime.fromtimestamp(g["start_ms"] / 1000, timezone.utc).strftime("%m-%d %H:%MZ") if g["start_ms"] else "?"
+                score = f"{g['away_score']}-{g['home_score']}" if g["away_score"] is not None else ""
+                q = f"Q{g['period']} {g['clock']}" if g["period"] else ""
+                print(f"{tip}  {g['game_key']:<16} {g['away']} @ {g['home']}  {g['status'] or '-':<11} {score:>8}  {q}")
+        elif args.live_cmd == "box":
+            rows = conn.execute(
+                "SELECT * FROM live_player_stats WHERE game_key=? AND source=? ORDER BY team, starter DESC, points DESC",
+                (args.game, args.source)).fetchall()
+            print(f"{'player':<26}{'tm':<5}{'min':>4}{'pts':>5}{'reb':>5}{'ast':>5}{'3pm':>5}{'stl':>5}{'blk':>5}{'to':>4}{'pf':>4}")
+            for r in rows:
+                print(f"{(r['player_name'] or r['player_id'])[:25]:<26}{r['team'] or '':<5}{r['minutes']:>4}{r['points']:>5}"
+                      f"{r['rebounds']:>5}{r['assists']:>5}{r['threes']:>5}{r['steals']:>5}{r['blocks']:>5}"
+                      f"{r['turnovers']:>4}{r['fouls']:>4}")
+        elif args.live_cmd == "props":
+            for r in conn.execute("SELECT * FROM live_prop_progress WHERE game_key=? ORDER BY player_name, stat, line",
+                                  (args.game,)):
+                cur = r["current"] if r["current"] is not None else "-"
+                print(f"{(r['player_name'] or '?')[:24]:<25}{r['stat']:<14}{r['line']:>3}+  now {cur}")
+        elif args.live_cmd == "latency":
+            from .live.latency import espn_vs_kalshi, feed_lag, market_reaction
+
+            since = int((time.time() - args.hours * 3600) * 1000)
+            print("Feed lag, our receive time minus provider play time (s):")
+            print("  " + json.dumps(feed_lag(conn, since), default=lambda x: round(x, 2)))
+            print("ESPN minus Kalshi, first time each score appeared (s):")
+            print("  " + json.dumps(espn_vs_kalshi(conn, since), default=lambda x: round(x, 2)))
+            mr = market_reaction(conn, since)
+            print(f"Moneyline reaction to made baskets (n={mr['n']}), share of the 30 s move done by offset:")
+            if mr["n"]:
+                print(f"  average move {mr['move_cents']:.2f}c")
+                for name in ("provider", "received"):
+                    print(f"  vs {name:<9}" + " ".join(f"{k:+d}s:{v * 100:.0f}%" for k, v in mr[name].items()))
+    finally:
+        store.close()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="sbm", description="Sports market data logger")
     parser.add_argument("-v", "--verbose", action="store_true")
@@ -164,6 +237,21 @@ def main(argv: list[str] | None = None) -> int:
     nimp.add_argument("--move", type=float, default=0.02, help="mid move that counts as a reaction")
     nrace = nsub.add_parser("race", help="which source was first, per story")
     nrace.add_argument("--hours", type=float, default=168)
+    live = sub.add_parser("live", help="live game feed")
+    lsub = live.add_subparsers(dest="live_cmd", required=True)
+    lrun = lsub.add_parser("run", help="start the live game feed")
+    lrun.add_argument("--duration", type=float, default=None)
+    lrun.add_argument("--track", action="append", default=[],
+                      help="also track this game event ticker (e.g. a game that just ended)")
+    lsub.add_parser("status", help="feed health and row counts")
+    lsub.add_parser("games", help="tracked games")
+    lbox = lsub.add_parser("box", help="player box score for a game")
+    lbox.add_argument("game")
+    lbox.add_argument("--source", default="kalshi", choices=["kalshi", "espn"])
+    lprops = lsub.add_parser("props", help="prop lines vs current stats for a game")
+    lprops.add_argument("game")
+    llat = lsub.add_parser("latency", help="feed lag and market reaction")
+    llat.add_argument("--hours", type=float, default=24)
     args = parser.parse_args(argv)
 
     _setup_logging(args.verbose)
@@ -195,6 +283,13 @@ def main(argv: list[str] | None = None) -> int:
             asyncio.run(_news_run(settings, args.duration))
         else:
             _news_cmd(args, settings)
+    elif args.cmd == "live":
+        if args.live_cmd == "run":
+            if args.track:
+                os.environ["SBM_LIVE_TRACK"] = ",".join(args.track)
+            asyncio.run(_live_run(settings, args.duration))
+        else:
+            _live_cmd(args, settings)
     return 0
 
 
