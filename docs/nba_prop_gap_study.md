@@ -104,12 +104,16 @@ Exported read-only from sbm-1 (`research/gap_study/gap_export.py`, summarized by
   agrees with Kalshi. Examples (live vs no-report): Maxey 20.6 pts / 31.7 min
   vs 25.9 / 36.1; Jalen Johnson 19.1 / 30.9 vs 22.0 / 35.4; Barlow 5.3 / 15.2
   vs 9.8 / 25.7; Embiid reb 7.9 vs 9.5.
-* Sensitivity test (`sens.py`): setting `starter=False` reproduces the live
-  numbers (Maxey 28.6 min / 19.1 pts, JJ 28.2 / 16.5, Barlow 18.0 / 6.1).
-  `team_back_in`, `team_newly_out` and `team_out_tonight` each move minutes by
-  less than 1. Leading hypothesis: availability marks `lineup_known` for these
-  teams but the starters set misses the stars, so `upcoming_player_rows` marks
-  them as bench players. Handed to the audit thread to confirm on the server.
+* Root cause (confirmed on the server by the audit thread, fixed in PR 20):
+  `upcoming_player_rows` treated every player who sat the team's last game and
+  wasn't on tonight's injury report as "back" (healthy scratches such as
+  Rupert, Love, Landale, Finney-Smith). That inflated `team_back_in` to 30-39
+  minutes and cut the starters' minutes by 4-5. After the fix: Maxey 35.5 min
+  / 25.1 pts, Jalen Johnson 34.9 / 22.9, in line with Kalshi. (My
+  sensitivity test (`sens.py`) first pointed at the starter flag, because
+  `starter=False` gave similar numbers. That guess was wrong: `a.starters` did
+  contain the stars, and the test varied `team_back_in` only up to 60 min of
+  one-off values, not the live feature combination.)
 * Champagnie (SAS, +21-23c) is a different bug: Wembanyama is missing from the
   last SAS box score the roster comes from, so the model prices Champagnie's
   Wemby-out role (audit thread's absence fix).
@@ -119,11 +123,10 @@ Exported read-only from sbm-1 (`research/gap_study/gap_export.py`, summarized by
 ## 4. Recommendations
 
 Model and data fixes (root causes):
-1. Starter flag in live availability (above). This is the biggest single source of tonight's gaps.
+1. Healthy scratches counted as returning players (above). This was the biggest single source of tonight's gaps. Fixed in PR 20.
 2. Players who sat are missing from box scores, so training and live rosters
-   never see teammate absences properly (audit thread).
-3. hoopR lags ~3 days. Fill recent finished games from ESPN so minutes, role
-   and rest are current (audit thread).
+   never see teammate absences properly. PR 20 adds synthetic DNP rows.
+3. hoopR lags ~3 days. PR 20 fills recent finished games from ESPN.
 
 Trading rules (need Ben's OK before changing):
 1. Replace the per-market cap with a **per-player-stat projection check**.
