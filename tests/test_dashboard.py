@@ -303,3 +303,60 @@ def test_live_board_props_and_game_detail(db):
     assert p["team"]["code"] == "LAL" and p["game_state"] == "live"
     det = live_view.game_detail(con, KEY)
     assert det["totals"]["LAL"]["fga"] == 15 and det["plays"][0]["player_id"] == "p1"
+
+
+def test_demo_db_and_paper_view(tmp_path):
+    from sbm.dashboard import demo, live_view, paper
+
+    built = demo.build(tmp_path / "market_data.sqlite3")
+    assert len(built["prices"]) > 100
+    con = data.connect_ro(tmp_path / "market_data.sqlite3")
+    try:
+        games = live_view.board(con)
+        assert {g["state"] for g in games} == {"pre", "live", "final"}
+        v = paper.view(con, tmp_path, games)
+    finally:
+        con.close()
+    a = v["account"]
+    assert v["exists"] and a["status"] == "running" and a["start_cash"] == 100
+    assert v["stats"]["open"] == 4 and v["stats"]["settled"] == 4
+    assert a["equity"] == round(a["cash"] + a["open_value"], 2)
+    assert a["pnl"] == round(a["equity"] - 100, 2)
+    assert all(p["title"].endswith("to win") for p in v["settled"])  # team names, not codes
+    assert not any(p["title"].startswith(("CLE ", "MIA ", "NYK ")) for p in v["settled"])
+    assert v["equity"] and v["log"]
+    # no paper tables at all -> exists False, not an error
+    empty = data.connect_ro(_empty_db(tmp_path / "e.sqlite3"))
+    try:
+        assert paper.view(empty, tmp_path, [])["exists"] is False
+    finally:
+        empty.close()
+
+
+def _empty_db(path):
+    sqlite3.connect(path).close()
+    return path
+
+
+def test_paper_control_over_http(tmp_path):
+    from sbm.dashboard import demo, paper
+
+    demo.build(tmp_path / "market_data.sqlite3")
+    app = App(tmp_path / "market_data.sqlite3", sample_growth=False)
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{httpd.server_address[1]}"
+    try:
+        assert _post(base + "/api/paper", {"action": "pause"})[0] == 401  # needs the PIN
+        tok = f"sbm_session={app.auth.setup('112233')}"
+        code, body, _ = _post(base + "/api/paper", {"action": "pause"}, {"Cookie": tok})
+        assert code == 200 and body["control"]["status"] == "paused"
+        ctl = paper.read_control(tmp_path)
+        assert ctl["status"] == "paused" and ctl["account_id"] == 1
+        app_view = json.load(urllib.request.urlopen(urllib.request.Request(base + "/api/app", headers={"Cookie": tok})))
+        assert app_view["paper"]["account"]["pending"] == "paused"
+        assert _post(base + "/api/paper", {"action": "nuke"}, {"Cookie": tok})[0] == 400
+        code, body, _ = _post(base + "/api/paper", {"action": "reset", "start_cash": 100}, {"Cookie": tok})
+        assert code == 200 and paper.read_control(tmp_path)["reset"] is True
+    finally:
+        httpd.shutdown()

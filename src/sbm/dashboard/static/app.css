@@ -17,7 +17,7 @@ body { font: 16px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, 
   padding-top: var(--hh, calc(76px + var(--st))); padding-bottom: calc(84px + var(--sb)); overflow-x: clip; -webkit-font-smoothing: antialiased; overscroll-behavior-y: contain; }
 button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; padding: 0; }
 .cond, .num { font-family: "SF Pro Display", "Barlow Condensed", "Arial Narrow", system-ui, sans-serif; font-weight: 700; font-stretch: condensed; letter-spacing: -.01em; }
-.num { font-variant-numeric: tabular-nums; }
+.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .wrap { max-width: 560px; margin: 0 auto; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
 body::before { content: ""; position: fixed; top: 0; left: 0; right: 0; height: var(--st); background: var(--bg); z-index: 9; }
 /* Fixed bars (not sticky): iOS home-screen apps sometimes left the sticky header under the status bar. */
@@ -127,7 +127,7 @@ h2 .count { font-size: 13px; color: var(--mut); font-weight: 500; }
 .btn[disabled] { opacity: .45; }
 
 nav { position: fixed; left: 0; right: 0; bottom: 0; z-index: 8; background: var(--bar); border-top: 1px solid var(--line); padding: 8px 0 calc(8px + var(--sb)); }
-nav .wrap { display: grid; grid-template-columns: repeat(4, 1fr); }
+nav .wrap { display: grid; grid-template-columns: repeat(5, 1fr); }
 nav button { display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 12px; color: var(--mut); padding: 4px 0; position: relative; }
 nav svg { width: 24px; height: 24px; }
 nav button.on { color: var(--ink); } nav button.on svg { color: var(--good); }
@@ -180,3 +180,41 @@ nav button.on { color: var(--ink); } nav button.on svg { color: var(--good); }
 .chips button { flex: none; }
 .statgrid .v.frac { font-size: 16px; }
 @media (max-width: 380px) { .statgrid .v { font-size: 19px; } }
+
+body.noscroll { overflow: hidden; }
+.toggle { text-align: center; margin: 6px 0 10px; }
+.toggle button { color: var(--good); font-weight: 600; font-size: 14px; padding: 8px 12px; }
+
+/* paper betting */
+.hero2 { padding: 16px 16px 14px; }
+.hero2 .d { color: var(--mut); font-size: 13px; }
+.eqv { font-size: 44px; line-height: 1.05; margin-top: 6px; }
+.chg { font-weight: 600; font-size: 15px; margin-top: 2px; }
+.up { color: var(--good); } .down { color: var(--bad); }
+.eq { display: block; width: 100%; height: 120px; margin-top: 12px; }
+.pill { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 99px; background: var(--card2); color: var(--mut); }
+.pill i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.pill.good { color: var(--good); background: rgba(62, 224, 161, .12); }
+.pill.warn { color: var(--warn); background: rgba(255, 194, 75, .12); }
+.ctl { margin-top: 14px; }
+.btn.go { background: var(--good); color: #062b1d; border-color: transparent; }
+.btn.sm { width: auto; padding: 8px 14px; font-size: 14px; flex: none; }
+.btn.danger { color: var(--bad); }
+.stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 4px 0 6px; }
+.stats div { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 10px 10px 9px; }
+.stats b { display: block; font-size: 19px; line-height: 1.15; }
+.stats span { font-size: 12px; color: var(--mut); }
+.bet { display: flex; gap: 12px; align-items: center; background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 12px 14px; margin-bottom: 10px; width: 100%; text-align: left; }
+.bet .what { flex: 1; }
+.bet .t { font-weight: 600; line-height: 1.25; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.bet .d { color: var(--mut); font-size: 13.5px; }
+.bet .d.sm { font-size: 12.5px; }
+.bet .d .live { font-size: 10px; padding: 2px 5px; }
+.bet .amt, .papercard .amt { text-align: right; white-space: nowrap; }
+.bet .amt b, .papercard .amt b { display: block; font-size: 18px; }
+.bet .amt small, .papercard .amt small { color: var(--mut); font-size: 12px; }
+.log .lg { display: flex; gap: 10px; align-items: flex-start; font-size: 14px; }
+.log .lg + .lg { margin-top: 10px; }
+.log .lg i { width: 8px; height: 8px; border-radius: 50%; margin-top: 7px; flex: none; background: var(--good); }
+.log .lg.skip i { background: var(--mut); } .log .lg.warn i { background: var(--warn); }
+.papercard { margin-top: 6px; }
