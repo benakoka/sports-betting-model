@@ -111,3 +111,12 @@ def test_losing_bet_counts_as_lost(tmp_path, monkeypatch):
     assert s["pnl"] == pytest.approx(-(s["avg_price"] * s["count"] + s["fees"]), abs=1e-6)
     assert (p["stats"]["wins"], p["stats"]["losses"]) == (0, 1)
     assert p["account"]["equity"] == pytest.approx(100 + s["pnl"], abs=0.01)
+
+
+def test_settled_bets_group_by_game_day_not_settle_time():
+    from sbm.dashboard.paper import game_day
+    # A late tip on Dec 4 (PT) that settles after midnight still belongs to Dec 4.
+    late_tip = 1796443200000  # 2026-12-04 7:00 PM PT
+    assert game_day("26DEC04SASDAL", late_tip) == "2026-12-04"
+    assert game_day("26DEC04SASDAL") == "2026-12-04"
+    assert game_day(None) is None

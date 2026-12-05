@@ -334,26 +334,32 @@ function viewBets(d) {
   const totBet = pp.open.reduce((x, b) => x + betCost(b), 0);
   h += `<h2>Open bets <span class="count">${pp.open.length}</span></h2>` + (pp.open.length > 1 ? `<div class="small mut" style="margin:-4px 2px 10px">${usd(totBet)} bet in total</div>` : "") + (pp.open.map(openBet).join("") || `<div class="empty">No open bets. The bot bets when the model beats Kalshi's price by enough to cover fees.</div>`);
   if (pp.settled.length) {
-    // Settled bets grouped by the day they settled; only today and yesterday unless "Show all".
+    // Settled bets grouped by the calendar day of their game. By default only the two
+    // most recent game days (normally today and yesterday) show; "Show all" opens the rest.
     const groups = [];
     for (const b of pp.settled) {
-      const k = dkey(b.closed_ms || b.opened_ms || Date.now());
-      let g = groups[groups.length - 1];
-      if (!g || g.k !== k) { g = groups.find((x) => x.k === k); if (!g) { g = { k, ms: b.closed_ms || b.opened_ms, bets: [] }; groups.push(g); } }
+      const k = b.game_day || dkey(b.closed_ms || b.opened_ms || Date.now());
+      let g = groups.find((x) => x.k === k);
+      if (!g) { g = { k, bets: [] }; groups.push(g); }
       g.bets.push(b);
     }
     groups.sort((a, b) => (a.k < b.k ? 1 : -1));
     const yd = new Date(); yd.setDate(yd.getDate() - 1);
-    const recent = new Set([dkey(Date.now()), dkey(yd.getTime())]);
-    const shown = S.allSettled ? groups : groups.filter((g) => recent.has(g.k));
+    const shown = S.allSettled ? groups : groups.slice(0, 2);
     const hidden = pp.settled.length - shown.reduce((x, g) => x + g.bets.length, 0);
-    const label = (g) => g.k === dkey(Date.now()) ? "Today" : recent.has(g.k) ? "Yesterday" : new Date(g.ms).toLocaleDateString([], { weekday: "long", month: "short", day: "numeric" });
+    const label = (g) => {
+      if (g.k === dkey(Date.now())) return "Today";
+      if (g.k === dkey(yd.getTime())) return "Yesterday";
+      const [y, m, d] = g.k.split("-").map(Number);
+      return new Date(y, m - 1, d).toLocaleDateString([], { weekday: "long", month: "short", day: "numeric" });
+    };
     h += `<h2>Settled <span class="count">${pp.settled.length}</span></h2>`;
     h += shown.map((g) => {
-      const net = g.bets.reduce((x, b) => x + (b.pnl || 0), 0), won = g.bets.filter((b) => (b.pnl || 0) > 0).length;
-      return `<div class="dayhead"><span>${esc(label(g))} <span class="mut small">· ${won}–${g.bets.length - won}</span></span><b class="num ${tone(net)}">${susd(net)}</b></div>` + g.bets.map(doneBet).join("");
-    }).join("") || `<div class="empty">Nothing settled today or yesterday.</div>`;
-    if (S.allSettled || hidden > 0) h += `<div class="toggle"><button id="moreSettled">${S.allSettled ? "Show only today and yesterday" : `Show all ${pp.settled.length} (${hidden} older)`}</button></div>`;
+      const net = g.bets.reduce((x, b) => x + (b.pnl || 0), 0);
+      const word = net < -0.004 ? "Net loss" : "Net profit";
+      return `<div class="dayhead"><b>${esc(label(g))}</b><div class="small ${tone(net)}">${word}: <span class="num">${net < -0.004 ? "−" : ""}${usd(Math.abs(net))}</span></div></div>` + g.bets.map(doneBet).join("");
+    }).join("");
+    if (S.allSettled || hidden > 0) h += `<div class="toggle"><button id="moreSettled">${S.allSettled ? "Show fewer" : `Show all ${pp.settled.length} (${hidden} older)`}</button></div>`;
   }
   if (st.by_strategy && st.by_strategy.length) h += `<h2>By strategy</h2><div class="box">${st.by_strategy.map((x) => `<div class="row"><span>${esc(x.label)} <span class="mut small">· ${x.bets} bet${x.bets === 1 ? "" : "s"}, ${x.wins} won</span></span><b class="num ${tone(x.pnl)}">${susd(x.pnl)}</b></div>`).join("")}</div>`;
   if (pp.log.length) h += `<h2>What the bot is doing</h2><div class="box log">${pp.log.slice(0, S.allLog ? 60 : 8).map((l) => `<div class="lg ${esc(l.level)}"><i></i><div><div>${esc(l.message)}</div><div class="mut small">${ago(l.ts_ms)}</div></div></div>`).join("")}
