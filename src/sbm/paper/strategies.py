@@ -31,6 +31,7 @@ class Candidate:
     player_name: str | None = None
     team: str | None = None   # player's team (props), for the team gap alarm
     note: str = ""            # extra plain-English context for the reason line
+    pred_ms: int = 0          # when the prediction run started (it read the news as of then)
 
 
 @dataclass
@@ -77,7 +78,7 @@ def game_model(con: sqlite3.Connection, now_ms: int, w: Window) -> list[Candidat
                 continue
             for side, p in (("yes", p_yes), ("no", 1 - p_yes)):
                 out.append(Candidate("game_model", ticker, side, p, int(r["tip_ms"]), ev, gk, "game",
-                                     group=f"game:{ev}", note=note_h))
+                                     group=f"game:{ev}", note=note_h, pred_ms=int(r["created_ms"])))
     return out
 
 
@@ -106,8 +107,44 @@ def prop_model(con: sqlite3.Connection, now_ms: int, w: Window) -> list[Candidat
             out.append(Candidate(
                 "prop_model", r["kalshi_ticker"], side, p, int(r["tip_ms"]), ev, game_key_of(ev),
                 f"prop_{stat}", group=f"prop:{game_key_of(ev)}:{r.get('player_id') or name}:{stat}",
-                title=title, player_id=r.get("player_id"), player_name=name, team=r.get("team"), note=proj))
+                title=title, player_id=r.get("player_id"), player_name=name, team=r.get("team"), note=proj,
+                pred_ms=int(r["created_ms"])))
     return out
+
+
+_MONTHS = {m: i for i, m in enumerate(
+    ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"], 1)}
+NEWS_SOURCES = ("nba_lineups", "nba_injury_report")
+
+
+def game_of_key(game_key: str | None) -> tuple[str, str] | None:
+    """'26DEC04SASDAL' -> ('2026-12-04', 'SAS@DAL'): the ET game date and the
+    matchup as the news watcher writes them (Kalshi codes are nba.com's)."""
+    try:
+        yy, mon, dd, teams = int(game_key[:2]), _MONTHS[game_key[2:5]], int(game_key[5:7]), game_key[7:]
+    except (TypeError, KeyError, ValueError, IndexError):
+        return None
+    if len(teams) != 6:
+        return None
+    return f"{2000 + yy:04d}-{mon:02d}-{dd:02d}", f"{teams[:3]}@{teams[3:]}"
+
+
+def latest_news_ms(con: sqlite3.Connection, game_key: str | None, now_ms: int) -> int | None:
+    """When the injury report or nba.com lineups last changed for this game.
+
+    A prediction made before this moment didn't see the change: on Dec 4 the
+    bot bet Harper 10+ points NO 22 s before nba.com moved him from the bench
+    to the starting five (he scored 31). Position-only lineup edits and the
+    watcher's first read (baseline) don't count."""
+    g = game_of_key(game_key)
+    if not g or not _table_exists(con, "news_events"):
+        return None
+    row = con.execute(
+        f"SELECT MAX(detected_ms) FROM news_events WHERE sport='nba' AND is_baseline=0"
+        f" AND source IN ({','.join('?' * len(NEWS_SOURCES))}) AND game_date=? AND matchup=?"
+        " AND detected_ms<=? AND headline NOT LIKE '%, position %'",
+        (*NEWS_SOURCES, g[0], g[1], now_ms)).fetchone()
+    return int(row[0]) if row and row[0] is not None else None
 
 
 def _stat_word(stat: str) -> str:

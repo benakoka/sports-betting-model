@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 from .. import store
@@ -26,6 +27,7 @@ def run_model_command(args, settings) -> int:
         con.close()
         return 0
 
+    started_ms = int(time.time() * 1000)  # predictions see the news as of this moment
     if args.model_cmd == "predict":
         ds = pipeline.build_dataset(seasons=None, with_kalshi=True, kalshi_prices=False,
                                     db_path=settings.db_path)
@@ -45,7 +47,8 @@ def run_model_command(args, settings) -> int:
                   f"{getattr(r, 'kalshi_event', '') or ''}")
         if not args.no_store:
             con = store.connect(settings.db_path)
-            n = store.write_predictions(con, "nba", pipeline.MODEL_NAME, pipeline.MODEL_VERSION, preds)
+            n = store.write_predictions(con, "nba", pipeline.MODEL_NAME, pipeline.MODEL_VERSION, preds,
+                                        created_ms=started_ms)
             con.close()
             print(f"stored {n} predictions in {settings.db_path}")
         return 0
@@ -108,7 +111,8 @@ def run_model_command(args, settings) -> int:
                   + (f"  [out: {r.teammates_out}]" if r.teammates_out else ""))
         if not args.no_store:
             con = store.connect(settings.db_path)
-            n = store.write_prop_predictions(con, "nba", PROP_MODEL, PROP_VERSION, preds)
+            n = store.write_prop_predictions(con, "nba", PROP_MODEL, PROP_VERSION, preds,
+                                             created_ms=started_ms)
             con.close()
             print(f"stored {n} prop predictions in {settings.db_path}")
         return 0

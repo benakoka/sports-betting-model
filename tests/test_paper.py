@@ -268,3 +268,80 @@ def test_learning_off(tmp_path):
     _prop(con, "A", 15, 0.55, 0.47, 0.48)
     eng.step(T0)
     assert con.execute("SELECT COUNT(*) FROM paper_orders").fetchone()[0] == 0
+
+
+# ---------------------------------------------------------------- late news guard
+
+def _news(tmp_path, detected_ms, headline="Player A (SAS) Active now Starting", baseline=0,
+          source="nba_lineups", matchup="SAS@DAL", game_date="2026-12-04"):
+    from sbm.news.store import NewsStore
+    ns = NewsStore(tmp_path / "db.sqlite3")
+    ns.conn.execute(
+        "INSERT INTO news_events (sport, detected_ms, source, kind, headline, event_key, is_baseline, game_date,"
+        " matchup) VALUES ('nba',?,?,'lineup',?,'k',?,?,?)",
+        (detected_ms, source, headline, baseline, game_date, matchup))
+    ns.conn.execute("INSERT OR REPLACE INTO news_games (sport, game_date, away, home, tip_ms, updated_ms)"
+                    " VALUES ('nba','2026-12-04','SAS','DAL',?,?)", (TIP, detected_ms))
+    ns.conn.commit()
+    ns.conn.close()
+
+
+def test_game_of_key():
+    from sbm.paper.strategies import game_of_key
+    assert game_of_key("26DEC04SASDAL") == ("2026-12-04", "SAS@DAL")
+    assert game_of_key("") is None and game_of_key("26XXX04SASDAL") is None
+
+
+def test_news_after_the_projection_holds_bets_until_the_model_reprices(tmp_path):
+    con, eng = _prop_engine(tmp_path)
+    _prop(con, "A", 15, 0.62, 0.47, 0.48, ts=T0 - 60_000)
+    _news(tmp_path, T0 - 30_000)  # lineup flip after the projection was made
+    eng.step(T0)
+    assert con.execute("SELECT COUNT(*) FROM paper_orders").fetchone()[0] == 0
+    msgs = [r[0] for r in con.execute("SELECT message FROM paper_log WHERE level='skip'")]
+    assert any("lineup or injury report changed" in m for m in msgs)
+    # a fresh projection that saw the news: bets resume
+    _prop(con, "A", 15, 0.62, 0.47, 0.48, ts=T0 - 10_000)
+    eng.step(T0 + 20_000)
+    assert con.execute("SELECT COUNT(*) FROM paper_orders").fetchone()[0] == 1
+
+
+def test_baseline_position_and_other_game_news_dont_hold_bets(tmp_path):
+    con, eng = _prop_engine(tmp_path)
+    _prop(con, "A", 15, 0.62, 0.47, 0.48, ts=T0 - 60_000)
+    _news(tmp_path, T0 - 30_000, baseline=1)
+    _news(tmp_path, T0 - 30_000, headline="Player A (SAS) Active, position G")
+    _news(tmp_path, T0 - 30_000, matchup="PHI@ATL")
+    eng.step(T0)
+    assert con.execute("SELECT COUNT(*) FROM paper_orders").fetchone()[0] == 1
+
+
+def test_resting_bid_is_pulled_when_news_lands(tmp_path):
+    con, eng = _prop_engine(tmp_path)
+    _prop(con, "A", 15, 0.62, 0.47, 0.48)
+    eng.step(T0)
+    o = con.execute("SELECT * FROM paper_orders").fetchone()
+    if o["status"] != "resting":
+        pytest.skip("engine took liquidity here; nothing resting to pull")
+    _news(tmp_path, T0 + 5_000)
+    eng.step(T0 + 20_000)
+    o = con.execute("SELECT status, status_reason FROM paper_orders WHERE id=?", (o["id"],)).fetchone()
+    assert o["status"] == "cancelled" and "lineup or injury report" in o["status_reason"]
+
+
+def test_refresher_reprices_props_on_news(tmp_path):
+    import threading
+    from sbm.paper.service import PredictionRefresher
+    con, _ = _prop_engine(tmp_path)
+    con.commit()
+    r = PredictionRefresher(tmp_path / "db.sqlite3", threading.Event())
+    import sbm.paper.service as svc
+    real = svc.now_ms
+    svc.now_ms = lambda: T0
+    try:
+        assert not r._news_since(T0 - 60_000)
+        _news(tmp_path, T0 - 30_000)
+        assert r._news_since(T0 - 60_000)
+        assert not r._news_since(T0 - 10_000)
+    finally:
+        svc.now_ms = real

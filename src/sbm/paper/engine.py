@@ -252,6 +252,11 @@ class PaperEngine:
             if o["expires_ms"] and ts >= o["expires_ms"]:
                 self._close_order(o, ts, "expired", "pulled before tip-off")
                 continue
+            n = self._news_ms(o["game_key"], ts)
+            if n is not None and n > o["ts_ms"]:
+                self._close_order(o, ts, "cancelled",
+                                  "the lineup or injury report changed after this bid; will re-price")
+                continue
             book = self.md.book(o["ticker"])
             if book is None:
                 continue
@@ -345,7 +350,7 @@ class PaperEngine:
         # Evaluate every candidate, then place the best ones first.
         scored = []
         cands = self.candidates(ts)
-        blocked = self._gap_screen(cands, aid, ts)
+        blocked = self._gap_screen(cands, aid, ts) | self._news_screen(cands, aid, ts)
         held = set()
         for c in cands:
             if c.ticker in busy_tickers or f"{c.strategy}|{c.group}" in taken_groups:
@@ -390,6 +395,36 @@ class PaperEngine:
         if learned:
             summary += f" Placed {learned} tiny learning bet{'s' if learned != 1 else ''} on smaller edges."
         self._activity(aid, summary)
+
+    def _news_ms(self, game_key: str | None, ts: int) -> int | None:
+        try:
+            return S.latest_news_ms(self.con, game_key, ts)
+        except sqlite3.Error:
+            log.exception("reading lineup/injury news for %s failed", game_key)
+            return None
+
+    def _news_screen(self, cands: list[S.Candidate], aid: int, ts: int) -> set[str]:
+        """Groups whose prediction is older than the game's latest lineup or
+        injury-report change. The predictions refresh within about a minute
+        of news (service.PredictionRefresher), so this only holds bets until
+        the model has caught up."""
+        news: dict[str, int | None] = {}
+        blocked: set[str] = set()
+        for c in cands:
+            if c.game_key not in news:
+                news[c.game_key] = self._news_ms(c.game_key, ts)
+            n = news[c.game_key]
+            if n is None or c.pred_ms >= n:
+                continue
+            blocked.add(c.group)
+            key = ("news-hold", c.strategy, c.game_key, n)
+            if key not in self._skip_seen:
+                self._skip_seen[key] = ts
+                at = datetime.fromtimestamp(n / 1000, PT).strftime("%-I:%M:%S %p PT")
+                self._log(aid, ts, "skip", c.strategy, None,
+                          f"Holding {c.game_key} bets: the lineup or injury report changed at {at}, after the "
+                          "model's last projection. Re-pricing now; bets resume once the model has seen it.")
+        return blocked
 
     def _gap_screen(self, cands: list[S.Candidate], aid: int, ts: int) -> set[str]:
         """Prop groups (one player's stat line) not to bet this cycle.

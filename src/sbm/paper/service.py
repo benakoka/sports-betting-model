@@ -46,7 +46,35 @@ class PredictionRefresher(threading.Thread):
             ("scorecard", [sys.executable, "-m", "sbm.cli", "model", "scorecard", "--days", "3"], 6 * 3600),
         ]
         self.last_run: dict[str, float] = {}
+        self.last_start_ms: dict[str, int] = {}  # wall clock at the start of each job's last run
         self.lookahead_h = lookahead_h
+        self.news_window_ms = 4 * 3600_000  # re-price on news for games tipping within this
+        self.news_min_gap_s = {"game model": 600.0, "prop model": 60.0}
+
+    def _news_since(self, since_ms: int) -> bool:
+        """Has the injury report or nba.com lineup changed since `since_ms` for
+        a game that tips soon? Then the predictions the paper trader is using
+        are stale and it holds those bets until a fresh run."""
+        from .strategies import NEWS_SOURCES
+
+        try:
+            con = schema.connect(str(self.db_path))
+            try:
+                t = now_ms()
+                row = con.execute(
+                    f"""SELECT 1 FROM news_events e JOIN news_games g
+                          ON g.sport=e.sport AND g.game_date=e.game_date AND e.matchup=g.away||'@'||g.home
+                        WHERE e.sport='nba' AND e.is_baseline=0
+                          AND e.source IN ({','.join('?' * len(NEWS_SOURCES))})
+                          AND e.detected_ms>? AND e.headline NOT LIKE '%, position %'
+                          AND g.tip_ms>? AND g.tip_ms<=? LIMIT 1""",
+                    (*NEWS_SOURCES, since_ms, t, t + self.news_window_ms)).fetchone()
+                return row is not None
+            finally:
+                con.close()
+        except Exception as e:  # no news tables yet: just keep the schedule
+            log.debug("news check failed: %s", e)
+            return False
 
     def _games_soon(self) -> bool:
         try:
@@ -73,12 +101,19 @@ class PredictionRefresher(threading.Thread):
                 for name, cmd, every in self.jobs:
                     if self.stop.is_set():
                         break
-                    if time.monotonic() - self.last_run.get(name, -1e9) < every:
+                    since = time.monotonic() - self.last_run.get(name, -1e9)
+                    due = since >= every
+                    if not due and name in self.news_min_gap_s and since >= self.news_min_gap_s[name]:
+                        due = self._news_since(self.last_start_ms.get(name, 0))
+                        if due:
+                            log.info("lineup/injury news since the last %s run: re-pricing now", name)
+                    if not due:
                         continue
                     self.last_run[name] = time.monotonic()
+                    self.last_start_ms[name] = now_ms()
                     # the scorecard is optional: never let it hold up prediction refreshes
                     self._run(name, cmd, timeout=300 if name == "scorecard" else 3600)
-            self.stop.wait(60)
+            self.stop.wait(20)
 
     def _run(self, name: str, cmd: list[str], timeout: float = 3600) -> None:
         log.info("refreshing %s predictions", name)
