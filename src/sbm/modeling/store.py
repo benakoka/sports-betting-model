@@ -86,10 +86,12 @@ def connect(db_path: str | Path) -> sqlite3.Connection:
 
 
 def write_predictions(con: sqlite3.Connection, sport: str, model: str, version: str,
-                      preds: pd.DataFrame) -> int:
+                      preds: pd.DataFrame, created_ms: int | None = None) -> int:
     """preds columns: game_id, tip_utc, home, away, p_home, pred_margin,
     pred_total, kalshi_event, kalshi_home_ticker, kalshi_away_ticker, features (dict)."""
-    now = int(time.time() * 1000)
+    # created_ms = when the run started reading its inputs (the paper trader
+    # compares it with the latest lineup/injury news); defaults to now.
+    now = created_ms or int(time.time() * 1000)
     rows = []
     for r in preds.to_dict("records"):
         tip = r.get("tip_utc")
@@ -111,10 +113,12 @@ def write_predictions(con: sqlite3.Connection, sport: str, model: str, version: 
 
 
 def write_prop_predictions(con: sqlite3.Connection, sport: str, model: str, version: str,
-                           preds: pd.DataFrame) -> int:
+                           preds: pd.DataFrame, created_ms: int | None = None) -> int:
     """preds columns: ticker, event_ticker, game_id, player_name, athlete_id,
     team_code, stat, threshold, p_yes, mu, min_pred, tip_utc. Append-only."""
-    now = int(time.time() * 1000)
+    # created_ms = when the run started reading its inputs (the paper trader
+    # compares it with the latest lineup/injury news); defaults to now.
+    now = created_ms or int(time.time() * 1000)
     rows = []
     for r in preds.to_dict("records"):
         tip = r.get("tip_utc")
