@@ -254,3 +254,5 @@ body.noscroll { overflow: hidden; }
 .trk.ok .trk-rail i, .trk.ok .trk-dot { background: var(--good); }
 .trk.risk { background: rgba(255, 194, 75, .16); } .trk.risk .trk-rail i, .trk.risk .trk-dot { background: var(--warn); }
 .trk.bad { background: rgba(255, 107, 107, .14); } .trk.bad .trk-rail i, .trk.bad .trk-dot { background: var(--bad); }
+.dayhead { display: flex; justify-content: space-between; align-items: baseline; margin: 14px 2px 8px; font-size: 14px; font-weight: 600; }
+.dayhead:first-of-type { margin-top: 4px; }
