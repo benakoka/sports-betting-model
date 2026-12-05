@@ -215,8 +215,9 @@ function betTitle(b) {
 }
 // What the bet cost (price x contracts + Kalshi fee) and what it makes if it hits ($1 a contract, minus the bet).
 const betCost = (b) => (b.avg_price || 0) * (b.count || 0) + (b.fees || 0);
+// Bet $1.47 -> Pays $3.00 if it hits (the bet back plus winnings) -> profit +$1.53.
 function money(bet, win, betLabel = "Bet") {
-  return `<div class="money"><div><small>${betLabel}</small><b class="num">${usd(bet)}</b></div><i>→</i><div><small>Wins if it hits</small><b class="num up">+${usd(win)}</b></div></div>`;
+  return `<div class="money"><div><small>${betLabel}</small><b class="num">${usd(bet)}</b></div><i>→</i><div><small>If it hits</small><b class="num">${usd(bet + win)}</b></div><div class="profit"><small>Profit</small><b class="num up">+${usd(win)}</b></div></div>`;
 }
 function orderCard(o) {
   return `<div class="bet">${betPic(o, 40)}<div class="what">
