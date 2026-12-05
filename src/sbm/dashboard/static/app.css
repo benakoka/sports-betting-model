@@ -237,3 +237,18 @@ body.noscroll { overflow: hidden; }
 .pick .d.why { font-size: 12.5px; color: var(--ink); opacity: .8; margin-top: 2px; }
 .pick.skip { opacity: .7; } .pick.skip .val { background: var(--card2); color: var(--mut); }
 .pick.done .val { background: var(--card2); color: var(--ink); }
+.trk { margin: 6px 0 4px; padding: 8px 10px 8px; border-radius: 12px; background: var(--card2); font-size: 13.5px; }
+.trk-t { font-weight: 600; line-height: 1.3; }
+.trk-w { font-size: 12px; color: var(--mut); margin-bottom: 3px; } .trk-w .live { font-size: 10px; padding: 2px 5px; }
+.trk-line { margin: 18px 8px 0; }
+.trk-rail { position: relative; height: 4px; border-radius: 99px; background: var(--line); }
+.trk-rail i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 99px; background: var(--mut); transition: width .6s ease; }
+.trk-dot { position: absolute; top: 50%; width: 16px; height: 16px; margin: -8px 0 0 -8px; border-radius: 50%; background: var(--mut);
+  border: 3px solid var(--card); box-shadow: 0 0 0 1px var(--line); transition: left .6s ease; z-index: 1; }
+.trk-dot span { position: absolute; bottom: 15px; left: 50%; transform: translateX(-50%); font: 700 12px system-ui, sans-serif; color: var(--ink); white-space: nowrap; }
+.trk-goal { position: absolute; right: -2px; top: -5px; width: 4px; height: 14px; border-radius: 2px; background: var(--ink); opacity: .7; }
+.trk-ends { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--mut); margin-top: 5px; }
+.trk.good { background: rgba(62, 224, 161, .14); } .trk.good .trk-rail i, .trk.good .trk-dot { background: var(--good); }
+.trk.ok .trk-rail i, .trk.ok .trk-dot { background: var(--good); }
+.trk.risk { background: rgba(255, 194, 75, .16); } .trk.risk .trk-rail i, .trk.risk .trk-dot { background: var(--warn); }
+.trk.bad { background: rgba(255, 107, 107, .14); } .trk.bad .trk-rail i, .trk.bad .trk-dot { background: var(--bad); }

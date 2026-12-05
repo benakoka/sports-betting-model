@@ -224,13 +224,58 @@ function orderCard(o) {
       ${money(o.reserved, Math.max(0, o.left - o.reserved), "Will bet")}
       <div class="d sm">Waiting for ${cents(o.price)} or better${o.filled ? ` · ${o.filled} filled` : ""}${o.expires_ms ? ` · gives up ${esc(time(o.expires_ms))}` : ""}</div></div></div>`;
 }
+// Game minutes played so far (12-minute quarters, 5-minute overtimes).
+function minsPlayed(g) {
+  const p = g.period || 0, m = /^(\d+):(\d+)/.exec(g.clock || ""), left = m ? +m[1] + +m[2] / 60 : 0;
+  if (!p) return 0;
+  return p <= 4 ? (p - 1) * 12 + (12 - Math.min(12, left)) : 48 + (p - 5) * 5 + (5 - Math.min(5, left));
+}
+// Live tracker for an open bet: where the stat (or score) stands vs what the bet needs.
+// tone: good = hit/won, ok = on pace, risk = behind pace / losing, bad = busted.
+function tracker(b) {
+  const g = (S.d.games || []).find((x) => x.key === b.game_key);
+  if (!g || (g.state !== "live" && g.state !== "final")) return "";
+  const fin = g.state === "final", when = fin ? "Final" : `${qtr(g)} ${esc(g.clock || "")}`, no = (b.side || "yes") === "no";
+  // A line from 0 to the goal with a dot that moves along it as the stat grows.
+  const row = (tn, text, pct, cur, goal) => {
+    const x = Math.max(0, Math.min(100, pct ?? 0));
+    const line = pct != null ? `<div class="trk-line"><div class="trk-rail"><i style="width:${x}%"></i><b class="trk-dot" style="left:${x}%"><span>${esc(cur)}</span></b><em class="trk-goal"></em></div>
+      <div class="trk-ends"><span>0</span><span>${no ? "Under " : ""}${esc(goal)}${no ? "" : "+"}</span></div></div>` : "";
+    return `<div class="trk ${tn}"><div class="trk-w">${fin ? "Final" : `<span class="live">LIVE</span> ${when}`}</div><div class="trk-t">${text}</div>${line}</div>`;
+  };
+  const tk = b.ticker || "";
+  if (tk.startsWith("KXNBAGAME-")) {
+    const code = tk.split("-").pop(), ours = g.home.team.code === code ? "home" : "away", them = ours === "home" ? "away" : "home";
+    const lead = (g.score[ours] ?? 0) - (g.score[them] ?? 0), name = g[ours].team.name, wantLead = no ? -lead : lead;
+    const txt = lead === 0 ? `Tied ${g.score[ours] ?? 0}–${g.score[them] ?? 0}` : `${esc(name)} ${lead > 0 ? "up" : "down"} ${Math.abs(lead)} (${g.score[ours] ?? 0}–${g.score[them] ?? 0})`;
+    const tn = fin ? (wantLead > 0 ? "good" : "bad") : wantLead > 0 ? "ok" : wantLead < -10 ? "bad" : "risk";
+    const ch = g[ours].chance != null && !fin ? ` · Kalshi ${pc(no ? 1 - g[ours].chance : g[ours].chance)} for this bet` : "";
+    return row(tn, txt + ch, null);
+  }
+  const p = (S.d.props || []).find((x) => x.ticker === tk);
+  if (!p || p.current == null) return row("ok", "Waiting for stats", null);
+  const nm = esc((p.player || "").split(" ").slice(-1)[0]), dbl = p.stat.endsWith("double");
+  if (dbl) {
+    const has = !!p.current, good = no ? !has : has;
+    return row(fin ? (good ? "good" : "bad") : has ? (no ? "bad" : "good") : no ? "ok" : "risk", `${nm} ${has ? "has" : "doesn't have"} a ${esc(p.stat_label)} yet`, null);
+  }
+  const cur = p.current, line = p.line, mp = minsPlayed(g), pace = mp >= 4 ? cur * 48 / mp : null;
+  let tn, txt;
+  if (!no) {
+    if (cur >= line) { tn = "good"; txt = `${nm} has ${cur} ${esc(p.stat_label)} · hit ✓`; }
+    else { tn = fin ? "bad" : pace == null || pace >= line ? "ok" : "risk"; txt = `${nm} has ${cur} of ${line} ${esc(p.stat_label)} · needs ${line - cur} more`; }
+  } else if (cur >= line) { tn = "bad"; txt = `${nm} has ${cur} ${esc(p.stat_label)} · went over ${line - 1}`; }
+  else { tn = fin ? "good" : pace == null || pace < line ? "ok" : "risk"; txt = `${nm} has ${cur} ${esc(p.stat_label)} · ${line - 1 - cur} to spare under ${line}`; }
+  if (!fin && pace != null && tn !== "good" && tn !== "bad") txt += ` · on pace for ${Math.round(pace)}`;
+  return row(tn, txt, cur / line * 100, cur, line);
+}
 function openBet(b, inGame = false) {
   const bet = betCost(b), win = (b.count || 0) - bet;
   const now = b.value != null ? ` · worth ${usd(b.value)} now` : "";
   return `<button class="bet" ${b.game_key && !inGame ? `data-game="${esc(b.game_key)}"` : ""}>${betPic(b)}<div class="what">
       <div class="t">${esc(betTitle(b))}</div>
       ${money(bet, win)}
-      <div class="d">${betWhen(b)}</div>
+      ${tracker(b) || `<div class="d">${betWhen(b)}</div>`}
       <div class="d sm">${esc((b.side || "yes").toUpperCase())} · ${b.count} at ${cents(b.avg_price)}${b.model_p != null ? ` · model ${pc(b.model_p)}` : ""}${now}</div></div></button>`;
 }
 function doneBet(b) {
