@@ -48,8 +48,8 @@ TABLES: dict[str, list[tuple[str, str]]] = {
                     ("volume", "float64"), ("open_interest", "float64")],
 }
 
-# Deleting archived rows from SQLite is what actually frees space. Off until
-# Ben OK.d it 2026-12-04: rows are deleted only after their file verifies.
+# Deleting archived rows from SQLite is what actually frees space. On since
+# Ben OK'd it 2026-12-04; rows are deleted only after their file verifies.
 DEFAULT_PRUNE = True
 
 DEFAULT_CHUNK_ROWS = {"book_deltas": 100_000, "book_snapshots": 10_000, "top_of_book": 100_000}
