@@ -1,0 +1,152 @@
+import sqlite3
+from datetime import datetime, timedelta
+
+import pytest
+
+pytest.importorskip("pyarrow")
+import pyarrow.parquet as pq  # noqa: E402
+
+from sbm import archive  # noqa: E402
+from sbm.dashboard import data  # noqa: E402
+from sbm.storage import Store  # noqa: E402
+
+DAY = 86_400_000
+
+
+@pytest.fixture
+def db(tmp_path):
+    path = tmp_path / "market_data.sqlite3"
+    Store(path).close()
+    con = sqlite3.connect(path)
+    now = archive.now_ms()
+    # 5 days of deltas, snapshots and ticker rows, 200 per day, oldest first.
+    for d in range(5, -1, -1):
+        for i in range(200):
+            ts = now - d * DAY + i * 1000
+            con.execute("INSERT INTO book_deltas (venue, ticker, ts_ms, seq, side, price, delta)"
+                        " VALUES ('kalshi', ?, ?, ?, 'yes', 0.45, ?)", (f"T{i % 7}", ts, i, i * 1.5))
+            if i % 10 == 0:
+                con.execute("INSERT INTO book_snapshots (venue, ticker, ts_ms, source, seq, best_yes_bid,"
+                            " best_yes_ask, yes_bids_json, no_bids_json) VALUES ('kalshi', ?, ?, 'ws', ?, 0.4,"
+                            " 0.5, '[[0.4, 10]]', '[[0.5, 3]]')", (f"T{i % 7}", ts, i))
+                con.execute("INSERT INTO top_of_book (venue, ticker, ts_ms, yes_bid, yes_ask, last_price, volume,"
+                            " open_interest) VALUES ('kalshi', ?, ?, 0.4, 0.5, NULL, 10, 5)", (f"T{i % 7}", ts))
+    con.commit()
+    con.close()
+    return path
+
+
+def settings(db, prune=False, hot=2):
+    return archive.ArchiveSettings(db_path=db, archive_dir=db.parent / "archive",
+                                   hot_days={t: hot for t in archive.TABLES}, prune=prune,
+                                   chunk_rows={t: 150 for t in archive.TABLES})
+
+
+def count(db, table, where="1"):
+    con = sqlite3.connect(db)
+    try:
+        return con.execute(f"SELECT COUNT(*) FROM {table} WHERE {where}").fetchone()[0]
+    finally:
+        con.close()
+
+
+def test_boundary_and_cutoff(db):
+    s = settings(db)
+    cut = archive.cutoff_ms(2)
+    con = archive.connect(db)
+    b = archive.boundary_id(con, "book_deltas", cut)
+    assert con.execute("SELECT MAX(ts_ms) FROM book_deltas WHERE id < ?", (b,)).fetchone()[0] < cut
+    assert con.execute("SELECT MIN(ts_ms) FROM book_deltas WHERE id >= ?", (b,)).fetchone()[0] >= cut
+    con.close()
+    assert datetime.fromtimestamp(cut / 1000, archive.PT).hour == 0
+    assert s.archive_dir.name == "archive"
+
+
+def test_archive_without_prune_keeps_rows(db):
+    before = count(db, "book_deltas")
+    old = count(db, "book_deltas", f"ts_ms < {archive.cutoff_ms(2)}")
+    out = archive.run(settings(db))
+    assert out["tables"]["book_deltas"]["rows_archived"] == old > 0
+    assert count(db, "book_deltas") == before  # nothing deleted
+    t = pq.read_table(db.parent / "archive" / "book_deltas")
+    assert t.num_rows == old
+    # Re-running archives nothing new.
+    again = archive.run(settings(db))
+    assert again["tables"]["book_deltas"]["rows_archived"] == 0
+    st = archive.status(db)
+    assert st["rows"] > 0 and st["rows_pruned"] == 0 and st["last_run"]["error"] is None
+
+
+def test_prune_deletes_exactly_archived_rows(db):
+    cut = archive.cutoff_ms(2)
+    old = {t: count(db, t, f"ts_ms < {cut}") for t in archive.TABLES}
+    keep = {t: count(db, t, f"ts_ms >= {cut}") for t in archive.TABLES}
+    archive.run(settings(db))           # archive first (pruning off)
+    out = archive.run(settings(db, prune=True))  # later Ben turns pruning on
+    for t in archive.TABLES:
+        assert out["tables"][t]["rows_pruned"] == old[t]
+        assert count(db, t) == keep[t]
+        assert pq.read_table(db.parent / "archive" / t).num_rows == old[t]
+    # Values survive the round trip.
+    snap = pq.read_table(db.parent / "archive" / "book_snapshots").to_pylist()[0]
+    assert snap["yes_bids_json"] == "[[0.4, 10]]" and snap["best_yes_ask"] == 0.5
+    st = archive.status(db)
+    assert st["rows_pruned"] == st["rows"] == sum(old.values())
+
+
+def test_tampered_file_is_not_pruned(db):
+    archive.run(settings(db))
+    con = sqlite3.connect(db)
+    f = con.execute("SELECT file FROM archive_files WHERE table_name='book_deltas' ORDER BY min_id").fetchone()[0]
+    con.close()
+    path = db.parent / "archive" / f
+    t = pq.read_table(path)
+    pq.write_table(t.slice(1), path)  # a row went missing
+    before = count(db, "book_deltas")
+    with pytest.raises(ValueError):
+        archive.run(settings(db, prune=True), tables=["book_deltas"])
+    assert count(db, "book_deltas") == before
+    st = archive.status(db)
+    assert "checksum" in st["last_run"]["error"]
+
+
+def test_dry_run_writes_nothing(db):
+    out = archive.run(settings(db), dry_run=True)
+    assert out["tables"]["book_deltas"]["rows_to_archive"] > 0
+    assert not (db.parent / "archive").exists()
+
+
+def test_files_dated_by_pacific_day(db):
+    archive.run(settings(db))
+    for p in (db.parent / "archive" / "book_deltas").rglob("*.parquet"):
+        day = p.parent.name
+        ts = pq.read_table(p).column("ts_ms").to_pylist()
+        assert {datetime.fromtimestamp(x / 1000, archive.PT).date().isoformat() for x in ts} == {day}
+
+
+def test_disk_estimate_uses_daily_average(tmp_path):
+    db = tmp_path / "market_data.sqlite3"
+    Store(db).close()
+    g = data.GrowthTracker(db)
+    now = data.now_ms()
+    # One evening of games: +6 GB in 6 hours, nothing the rest of the day.
+    g.sample_disk(now - 30 * 3_600_000, 10 * 2**30)
+    g.sample_disk(now - 24 * 3_600_000, 16 * 2**30)
+    g.sample_disk(now - 6 * 3_600_000, 16 * 2**30)
+    g.sample_disk(now, 16 * 2**30)
+    d = g.daily_growth()
+    assert d["bytes_per_day"] == pytest.approx(6 * 2**30 / 30 * 24)
+    # Saved across restarts.
+    assert data.GrowthTracker(db).disk_samples == g.disk_samples
+    # Too little history: no estimate rather than the peak rate.
+    g2 = data.GrowthTracker(tmp_path / "x" / "db")
+    g2.disk_samples = [[now - 3_600_000, 1], [now, 2**30]]
+    assert g2.daily_growth() is None
+
+
+def test_health_shows_archive(db):
+    archive.run(settings(db))
+    con = data.connect_ro(db)
+    h = data.health(con, db, None)
+    assert h["storage"]["archive"]["files"] > 0
+    assert h["storage"]["days_until_full"] is None

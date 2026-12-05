@@ -1,0 +1,11 @@
+# 4:15 AM Pacific: no NBA games, after the night's markets settle.
+[Unit]
+Description=Nightly order book archive
+
+[Timer]
+OnCalendar=*-*-* 04:15:00 America/Los_Angeles
+Persistent=true
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target

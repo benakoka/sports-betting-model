@@ -1,0 +1,18 @@
+# Nightly: copy order book rows older than the hot window to zstd Parquet under
+# data/archive/, verify every file against SQLite, then (only when
+# SBM_ARCHIVE_PRUNE=1 in config/.env) delete those rows from SQLite.
+# Run by sbm-archive.timer; by hand: sudo systemctl start sbm-archive
+[Unit]
+Description=Archive old order book rows to Parquet
+After=sbm-logger.service
+
+[Service]
+Type=oneshot
+User=sbm
+WorkingDirectory=/opt/sports-betting-model
+ExecStart=/opt/sports-betting-model/.venv/bin/sbm archive run
+# Low priority and a memory cap so it never crowds the logger or paper trader.
+Nice=15
+IOSchedulingClass=idle
+MemoryMax=700M
+TimeoutStartSec=6h
