@@ -465,15 +465,16 @@ def nb_sf(mu, n, a, b) -> np.ndarray:
 def walk_forward_probs(feat: pd.DataFrame, rows: pd.DataFrame, stats: list[str], *,
                        oracle: bool = False, lines: bool = False, matchup: tuple[str, ...] = (),
                        train_from_season: int = 2019,
-                       period: str = "M") -> pd.DataFrame:
+                       period: str = "M", pred_feat: pd.DataFrame | None = None) -> pd.DataFrame:
     """For each month covered by `rows` (player-game-threshold rows with
     columns athlete_id, game_id, stat, threshold, tip_utc), fit on all
     player-games before that month and predict. Returns rows with mu and
-    p_model added."""
+    p_model added. `pred_feat` (default `feat`) supplies the features used to
+    predict, e.g. tonight's absences as the injury report saw them."""
     rows = rows.copy()
     rows["mu"] = np.nan
     rows["p_model"] = np.nan
-    key = feat.set_index(["game_id", "athlete_id"])
+    key = (feat if pred_feat is None else pred_feat).set_index(["game_id", "athlete_id"])
     per = rows.tip_utc.dt.tz_convert(None).dt.to_period(period)
     for p, chunk in rows.groupby(per, sort=True):
         start = p.start_time.tz_localize("UTC")
