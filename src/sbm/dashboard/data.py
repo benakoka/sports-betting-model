@@ -85,13 +85,28 @@ class Sample:
 @dataclass
 class GrowthTracker:
     """Samples database size and row count once a minute in the background,
-    so the dashboard can show write rate and when the disk fills up. Lives in
-    memory; after a restart the estimate needs a few minutes to warm up."""
+    for the "growing now" rate, and whole-disk use every 10 minutes, saved to
+    data/disk_samples.json so restarts keep it. The "fills up in" estimate uses
+    the disk's average growth over the last few days, not the in-game peak:
+    games are ~6 hours a day and the nightly archive frees space."""
 
     db_path: Path
     interval_s: float = 60.0
     samples: deque = field(default_factory=lambda: deque(maxlen=24 * 60))
+    disk_every_ms: int = 10 * 60 * 1000
+    disk_keep_ms: int = 8 * 24 * 3600 * 1000
+    disk_samples: list = field(default_factory=list)  # [[ts_ms, disk_used_bytes], ...]
     _stop: threading.Event = field(default_factory=threading.Event)
+
+    def __post_init__(self) -> None:
+        try:
+            self.disk_samples = [[int(t), int(u)] for t, u in json.loads(self._disk_file.read_text())]
+        except (OSError, ValueError, TypeError):
+            self.disk_samples = []
+
+    @property
+    def _disk_file(self) -> Path:
+        return self.db_path.parent / "disk_samples.json"
 
     def sample_once(self) -> None:
         try:
@@ -104,6 +119,40 @@ class GrowthTracker:
             self.samples.append(Sample(now_ms(), size, rows))
         except sqlite3.Error:
             pass
+        self.sample_disk()
+
+    def sample_disk(self, ts: int | None = None, used: int | None = None) -> None:
+        ts = ts or now_ms()
+        if self.disk_samples and ts - self.disk_samples[-1][0] < self.disk_every_ms:
+            return
+        if used is None:
+            try:
+                used = shutil.disk_usage(self.db_path.parent).used
+            except OSError:
+                return
+        self.disk_samples.append([ts, used])
+        self.disk_samples = [x for x in self.disk_samples if ts - x[0] <= self.disk_keep_ms]
+        try:
+            tmp = self._disk_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.disk_samples))
+            os.replace(tmp, self._disk_file)
+        except OSError:
+            pass
+
+    def daily_growth(self, min_span_h: float = 20.0, window_days: float = 7.0) -> dict | None:
+        """Average disk growth per day over up to `window_days` (needs at
+        least `min_span_h` of samples, so one evening of games doesn't count
+        as a whole day). Can be negative after the archive frees space."""
+        if len(self.disk_samples) < 2:
+            return None
+        last = self.disk_samples[-1]
+        first = next((x for x in self.disk_samples if last[0] - x[0] <= window_days * 86_400_000), None)
+        if not first:
+            return None
+        span_h = (last[0] - first[0]) / 3_600_000
+        if span_h < min_span_h:
+            return None
+        return {"window_hours": round(span_h), "bytes_per_day": (last[1] - first[1]) / span_h * 24}
 
     def start(self) -> None:
         def loop() -> None:
@@ -137,6 +186,14 @@ class GrowthTracker:
         }
 
 
+def archive_status(db_path: Path) -> dict | None:
+    try:
+        from .. import archive
+        return archive.status(db_path)
+    except (sqlite3.Error, OSError):
+        return None
+
+
 # -- health ----------------------------------------------------------------------
 
 
@@ -167,9 +224,10 @@ def health(con: sqlite3.Connection, db_path: Path, growth: GrowthTracker | None,
     sizes = file_sizes(db_path)
     du = shutil.disk_usage(db_path.parent)
     rates = growth.rates() if growth else None
+    daily = growth.daily_growth() if growth else None
     days_left = None
-    if rates and rates["bytes_per_hour"] > 0:
-        days_left = du.free / rates["bytes_per_hour"] / 24
+    if daily and daily["bytes_per_day"] > 0:
+        days_left = du.free / daily["bytes_per_day"]
 
     alerts: list[dict] = []
     if heartbeat is None:
@@ -183,7 +241,7 @@ def health(con: sqlite3.Connection, db_path: Path, growth: GrowthTracker | None,
         alerts.append({"level": "warn", "text": f"Disk {used_pct:.0f}% full."})
     if days_left is not None and days_left < 14:
         alerts.append({"level": "bad" if days_left < 5 else "warn",
-                       "text": f"At the current write rate the disk fills in {days_left:.1f} days."})
+                       "text": f"At the average daily growth the disk fills in {days_left:.1f} days."})
     if kalshi_key_expires_ms:
         hours = (kalshi_key_expires_ms - now) / 3_600_000
         if hours < 0:
@@ -220,7 +278,9 @@ def health(con: sqlite3.Connection, db_path: Path, growth: GrowthTracker | None,
             "disk_free_bytes": du.free,
             "disk_used_pct": round(used_pct, 1),
             "growth": rates,
+            "daily_growth": daily,
             "days_until_full": round(days_left, 1) if days_left is not None else None,
+            "archive": archive_status(db_path),
         },
         "news_sources": news_sources,
         "kalshi_key_expires_ms": kalshi_key_expires_ms,

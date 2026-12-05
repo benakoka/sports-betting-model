@@ -234,6 +234,13 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--duration", type=float, default=None, help="stop after N seconds")
     sub.add_parser("status", help="show row counts and heartbeat")
     sub.add_parser("markets", help="list markets in the tracking window")
+    arc = sub.add_parser("archive", help="move old order book rows to compressed Parquet files")
+    asub = arc.add_subparsers(dest="archive_cmd", required=True)
+    arun = asub.add_parser("run", help="archive rows older than the hot window (prunes only if SBM_ARCHIVE_PRUNE=1 or --prune)")
+    arun.add_argument("--dry-run", action="store_true", help="only count what would be archived")
+    arun.add_argument("--prune", action="store_true", help="delete archived rows from SQLite after verifying the files")
+    arun.add_argument("--table", action="append", help="limit to these tables")
+    asub.add_parser("status", help="archived files, rows, last run")
     model = sub.add_parser("model", help="NBA prediction model (needs the [model] extra)")
     msub = model.add_subparsers(dest="model_cmd", required=True)
     bt = msub.add_parser("backtest", help="walk-forward backtest and report")
@@ -306,6 +313,16 @@ def main(argv: list[str] | None = None) -> int:
         store.close()
     elif args.cmd == "markets":
         asyncio.run(_markets(settings))
+    elif args.cmd == "archive":
+        from . import archive
+
+        if args.archive_cmd == "run":
+            a = archive.ArchiveSettings.from_env(settings.db_path)
+            if args.prune:
+                a.prune = True
+            print(json.dumps(archive.run(a, tables=args.table, dry_run=args.dry_run), indent=2, default=str))
+        else:
+            print(json.dumps(archive.status(settings.db_path), indent=2))
     elif args.cmd == "model":
         from .modeling.nba.cli import run_model_command
         return run_model_command(args, settings)

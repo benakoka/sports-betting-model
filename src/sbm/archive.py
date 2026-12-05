@@ -1,0 +1,362 @@
+"""Move old order book rows out of SQLite into compressed Parquet files.
+
+Why: in stream mode the logger writes ~50k `book_deltas` rows a minute during
+games, and the 55 GB server disk would fill in days. Order book history can't
+be fetched again later, so nothing is ever dropped: rows older than a "hot"
+window are copied to zstd-compressed Parquet under `data/archive/`, the file is
+read back and compared value-for-value with SQLite, and only then (and only if
+pruning is switched on) are those rows deleted from SQLite.
+
+SQLite reuses the freed pages, so after the first prune the database file
+stops growing and disk use grows only by the compressed archive (roughly a
+tenth of the raw size).
+
+Layout: data/archive/<table>/<YYYY-MM-DD>/<table>-<first id>-<last id>.parquet,
+dated in Pacific time by each row's ts_ms. Every file is listed in the
+`archive_files` table (rows, id range, sha256, when pruned).
+
+Reading it back: `pandas.read_parquet("data/archive/book_deltas")` or any
+Parquet reader; columns are exactly the SQLite table's.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import os
+import sqlite3
+import time
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+log = logging.getLogger(__name__)
+
+PT = ZoneInfo("America/Los_Angeles")
+
+# table -> (columns in order, arrow type names). Only append-only tables with an
+# integer `id` rowid that grows with time.
+TABLES: dict[str, list[tuple[str, str]]] = {
+    "book_deltas": [("id", "int64"), ("venue", "string"), ("ticker", "string"), ("ts_ms", "int64"),
+                    ("seq", "int64"), ("side", "string"), ("price", "float64"), ("delta", "float64")],
+    "book_snapshots": [("id", "int64"), ("venue", "string"), ("ticker", "string"), ("ts_ms", "int64"),
+                       ("source", "string"), ("seq", "int64"), ("best_yes_bid", "float64"),
+                       ("best_yes_ask", "float64"), ("yes_bids_json", "string"), ("no_bids_json", "string")],
+    "top_of_book": [("id", "int64"), ("venue", "string"), ("ticker", "string"), ("ts_ms", "int64"),
+                    ("yes_bid", "float64"), ("yes_ask", "float64"), ("last_price", "float64"),
+                    ("volume", "float64"), ("open_interest", "float64")],
+}
+
+# Deleting archived rows from SQLite is what actually frees space. On since
+# Ben OK'd it 2026-12-04; rows are deleted only after their file verifies.
+DEFAULT_PRUNE = True
+
+DEFAULT_CHUNK_ROWS = {"book_deltas": 100_000, "book_snapshots": 10_000, "top_of_book": 100_000}
+
+MANIFEST = """
+CREATE TABLE IF NOT EXISTS archive_files (
+    table_name TEXT NOT NULL,
+    file TEXT NOT NULL,             -- relative to the archive dir
+    min_id INTEGER NOT NULL,
+    max_id INTEGER NOT NULL,
+    rows INTEGER NOT NULL,
+    min_ts_ms INTEGER,
+    max_ts_ms INTEGER,
+    bytes INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    created_ms INTEGER NOT NULL,
+    pruned_ms INTEGER,              -- set once the rows are deleted from SQLite
+    PRIMARY KEY (table_name, file)
+);
+CREATE INDEX IF NOT EXISTS idx_archive_files_range ON archive_files (table_name, max_id);
+CREATE TABLE IF NOT EXISTS archive_runs (
+    id INTEGER PRIMARY KEY,
+    started_ms INTEGER NOT NULL,
+    finished_ms INTEGER,
+    prune INTEGER NOT NULL,
+    files INTEGER NOT NULL DEFAULT 0,
+    rows_archived INTEGER NOT NULL DEFAULT 0,
+    rows_pruned INTEGER NOT NULL DEFAULT 0,
+    error TEXT
+);
+"""
+
+
+@dataclass(slots=True)
+class ArchiveSettings:
+    db_path: Path
+    archive_dir: Path
+    # Days kept in SQLite (whole Pacific days before today). Deltas are only
+    # needed to rebuild a live book from the latest per-minute snapshot; the
+    # snapshots and ticker feed back the app's charts and `sbm news impact`.
+    hot_days: dict[str, int]
+    prune: bool = False
+    # Rows read into memory at once, per table (the server has 2 GB shared
+    # with the paper trader; snapshot rows carry whole ladders as JSON).
+    chunk_rows: dict[str, int] | None = None
+    delete_batch: int = 20_000
+    compression_level: int = 9
+
+    @classmethod
+    def from_env(cls, db_path: Path) -> "ArchiveSettings":
+        env = os.environ
+        return cls(
+            db_path=Path(db_path),
+            archive_dir=Path(env.get("SBM_ARCHIVE_DIR") or Path(db_path).parent / "archive"),
+            hot_days={
+                "book_deltas": int(env.get("SBM_HOT_DAYS_DELTAS", 2)),
+                "book_snapshots": int(env.get("SBM_HOT_DAYS_SNAPSHOTS", 14)),
+                "top_of_book": int(env.get("SBM_HOT_DAYS_TOB", 14)),
+            },
+            prune=env.get("SBM_ARCHIVE_PRUNE", "1" if DEFAULT_PRUNE else "0").lower() in ("1", "true", "yes"),
+        )
+
+
+def now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def pt_midnight_ms(d: date) -> int:
+    return int(datetime(d.year, d.month, d.day, tzinfo=PT).timestamp() * 1000)
+
+
+def cutoff_ms(hot_days: int, now: int | None = None) -> int:
+    """Start of the Pacific day `hot_days` before today: rows older than this go."""
+    today = datetime.fromtimestamp((now or now_ms()) / 1000, PT).date()
+    return pt_midnight_ms(today - timedelta(days=hot_days))
+
+
+def connect(db_path: Path) -> sqlite3.Connection:
+    con = sqlite3.connect(db_path, timeout=30)
+    con.execute("PRAGMA busy_timeout=30000")
+    con.executescript(MANIFEST)
+    return con
+
+
+def boundary_id(con: sqlite3.Connection, table: str, cutoff: int) -> int | None:
+    """Smallest id whose row has ts_ms >= cutoff, by binary search on the
+    rowid (ids grow with time; there's no index on ts_ms alone). Rows below it
+    are old enough to archive. None if the table is empty."""
+    lo, hi = con.execute(f"SELECT MIN(id), MAX(id) FROM {table}").fetchone()
+    if lo is None:
+        return None
+    hi += 1  # sentinel: "every row is older"
+    while lo < hi:
+        mid = (lo + hi) // 2
+        row = con.execute(f"SELECT ts_ms FROM {table} WHERE id >= ? ORDER BY id LIMIT 1", (mid,)).fetchone()
+        if row is None or row[0] >= cutoff:
+            hi = mid
+        else:
+            lo = mid + 1
+    return lo
+
+
+def _arrow_table(rows: list[tuple], cols: list[tuple[str, str]]):
+    import pyarrow as pa
+
+    types = {"int64": pa.int64(), "float64": pa.float64(), "string": pa.string()}
+    data = {name: [r[i] for r in rows] for i, (name, _) in enumerate(cols)}
+    return pa.table({name: pa.array(data[name], type=types[t]) for name, t in cols})
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def _fetch(con: sqlite3.Connection, table: str, cols, lo: int, hi: int) -> list[tuple]:
+    names = ", ".join(c for c, _ in cols)
+    return con.execute(f"SELECT {names} FROM {table} WHERE id >= ? AND id <= ? ORDER BY id", (lo, hi)).fetchall()
+
+
+def verify_file(con: sqlite3.Connection, table: str, path: Path, min_id: int, max_id: int,
+                sha256: str | None = None) -> int:
+    """Read the Parquet file back and compare every value with SQLite's rows
+    in [min_id, max_id]. Returns the row count; raises if anything differs."""
+    import pyarrow.parquet as pq
+
+    if sha256 and _sha256(path) != sha256:
+        raise ValueError(f"{path}: checksum changed since it was written")
+    cols = TABLES[table]
+    got = pq.read_table(path).select([c for c, _ in cols])
+    ids = got.column("id").to_pylist()
+    if not ids or min(ids) != min_id or max(ids) != max_id:
+        raise ValueError(f"{path}: id range differs from the manifest")
+    want = [r for r in _fetch(con, table, cols, min_id, max_id)]
+    # A chunk can span Pacific days; this file holds only some ids of the range.
+    keep = set(ids)
+    want = [r for r in want if r[0] in keep]
+    if len(want) != got.num_rows:
+        raise ValueError(f"{path}: {got.num_rows} rows in file, {len(want)} in SQLite")
+    got_rows = list(zip(*(got.column(c).to_pylist() for c, _ in cols)))
+    for a, b in zip(got_rows, want):
+        if a != tuple(b):
+            raise ValueError(f"{path}: row {b[0]} differs from SQLite")
+    return got.num_rows
+
+
+def _day_of(ts_ms: int) -> str:
+    return datetime.fromtimestamp(ts_ms / 1000, PT).date().isoformat()
+
+
+def export_chunk(con: sqlite3.Connection, s: ArchiveSettings, table: str, lo: int, hi: int) -> list[dict]:
+    """Write rows lo..hi to one Parquet file per Pacific day, verify each one
+    against SQLite and record it in the manifest. Returns manifest rows."""
+    import pyarrow.parquet as pq
+
+    cols = TABLES[table]
+    rows = _fetch(con, table, cols, lo, hi)
+    if not rows:
+        return []
+    by_day: dict[str, list[tuple]] = {}
+    for r in rows:
+        by_day.setdefault(_day_of(r[3]), []).append(r)
+    out = []
+    for day, day_rows in sorted(by_day.items()):
+        a, b = day_rows[0][0], day_rows[-1][0]
+        rel = Path(table) / day / f"{table}-{a}-{b}.parquet"
+        path = s.archive_dir / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".parquet.tmp")
+        pq.write_table(_arrow_table(day_rows, cols), tmp, compression="zstd",
+                       compression_level=s.compression_level)
+        with open(tmp, "rb") as f:
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+        digest = _sha256(path)
+        verify_file(con, table, path, a, b)
+        rec = {"table_name": table, "file": str(rel), "min_id": a, "max_id": b, "rows": len(day_rows),
+               "min_ts_ms": min(r[3] for r in day_rows), "max_ts_ms": max(r[3] for r in day_rows),
+               "bytes": path.stat().st_size, "sha256": digest, "created_ms": now_ms()}
+        out.append(rec)
+    # One transaction for the whole chunk: a crash halfway leaves no manifest
+    # rows for it, so the next run redoes the chunk instead of skipping ids.
+    con.executemany(
+        "INSERT OR REPLACE INTO archive_files (table_name, file, min_id, max_id, rows, min_ts_ms, max_ts_ms,"
+        " bytes, sha256, created_ms) VALUES (:table_name, :file, :min_id, :max_id, :rows, :min_ts_ms,"
+        " :max_ts_ms, :bytes, :sha256, :created_ms)", out)
+    con.commit()
+    return out
+
+
+def prune_file(con: sqlite3.Connection, s: ArchiveSettings, rec: dict) -> int:
+    """Re-verify an archived file against SQLite, then delete exactly the ids
+    it holds, in small transactions so the logger's writes aren't held up."""
+    import pyarrow.parquet as pq
+
+    table = rec["table_name"]
+    path = s.archive_dir / rec["file"]
+    n = verify_file(con, table, path, rec["min_id"], rec["max_id"], rec["sha256"])
+    ids = sorted(pq.read_table(path, columns=["id"]).column("id").to_pylist())
+    deleted = 0
+    for i in range(0, len(ids), s.delete_batch):
+        batch = ids[i:i + s.delete_batch]
+        con.execute(f"DELETE FROM {table} WHERE id >= ? AND id <= ? AND id IN"
+                    f" (SELECT value FROM json_each(?))", (batch[0], batch[-1], _json_ids(batch)))
+        deleted += con.execute("SELECT changes()").fetchone()[0]
+        con.commit()
+        time.sleep(0.02)
+    if deleted != n:
+        log.warning("%s: expected to delete %d rows, deleted %d", rec["file"], n, deleted)
+    con.execute("UPDATE archive_files SET pruned_ms=? WHERE table_name=? AND file=?",
+                (now_ms(), table, rec["file"]))
+    con.commit()
+    return deleted
+
+
+def _json_ids(ids: list[int]) -> str:
+    return "[" + ",".join(str(i) for i in ids) + "]"
+
+
+def run(s: ArchiveSettings, tables: list[str] | None = None, dry_run: bool = False,
+        now: int | None = None) -> dict:
+    """One archive pass. Safe to re-run: it continues after the last archived
+    id, and prunes files archived on an earlier run once pruning is on."""
+    con = connect(s.db_path)
+    summary: dict = {"prune": s.prune, "dry_run": dry_run, "tables": {}}
+    run_id = None
+    if not dry_run:
+        run_id = con.execute("INSERT INTO archive_runs (started_ms, prune) VALUES (?, ?)",
+                             (now_ms(), int(s.prune))).lastrowid
+        con.commit()
+    try:
+        for table in tables or list(TABLES):
+            if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+                continue
+            cut = cutoff_ms(s.hot_days[table], now)
+            bound = boundary_id(con, table, cut)
+            last = con.execute("SELECT MAX(max_id) FROM archive_files WHERE table_name=?", (table,)).fetchone()[0]
+            first = con.execute(f"SELECT MIN(id) FROM {table}").fetchone()[0]
+            start = max((last or 0) + 1, first or 0)
+            t = {"cutoff": datetime.fromtimestamp(cut / 1000, PT).isoformat(), "from_id": start,
+                 "to_id": (bound - 1) if bound else None, "files": 0, "rows_archived": 0, "rows_pruned": 0}
+            summary["tables"][table] = t
+            if bound is None or start >= bound:
+                pass
+            elif dry_run:
+                t["rows_to_archive"] = con.execute(
+                    f"SELECT COUNT(*) FROM {table} WHERE id >= ? AND id < ?", (start, bound)).fetchone()[0]
+            else:
+                step = (s.chunk_rows or {}).get(table) or DEFAULT_CHUNK_ROWS[table]
+                lo = start
+                while lo < bound:
+                    hi = min(lo + step - 1, bound - 1)
+                    recs = export_chunk(con, s, table, lo, hi)
+                    t["files"] += len(recs)
+                    t["rows_archived"] += sum(r["rows"] for r in recs)
+                    log.info("%s: archived ids %d-%d (%d files)", table, lo, hi, len(recs))
+                    lo = hi + 1
+            if s.prune and not dry_run:
+                pending = con.execute(
+                    "SELECT table_name, file, min_id, max_id, sha256 FROM archive_files"
+                    " WHERE table_name=? AND pruned_ms IS NULL ORDER BY min_id", (table,)).fetchall()
+                for tn, f, a, b, sha in pending:
+                    t["rows_pruned"] += prune_file(con, s, {"table_name": tn, "file": f, "min_id": a,
+                                                            "max_id": b, "sha256": sha})
+            if run_id:
+                con.execute("UPDATE archive_runs SET files=files+?, rows_archived=rows_archived+?,"
+                            " rows_pruned=rows_pruned+? WHERE id=?",
+                            (t["files"], t["rows_archived"], t["rows_pruned"], run_id))
+                con.commit()
+        if s.prune and not dry_run:
+            # Fold the WAL back into the main file and shrink it to zero, so the
+            # deletes don't leave a multi-GB -wal behind. Passive if readers block it.
+            try:
+                summary["wal_checkpoint"] = con.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            except sqlite3.Error as e:
+                summary["wal_checkpoint"] = str(e)
+        if run_id:
+            con.execute("UPDATE archive_runs SET finished_ms=? WHERE id=?", (now_ms(), run_id))
+            con.commit()
+    except Exception as e:
+        if run_id:
+            con.execute("UPDATE archive_runs SET error=?, finished_ms=? WHERE id=?", (repr(e)[:500], now_ms(), run_id))
+            con.commit()
+        raise
+    finally:
+        con.close()
+    return summary
+
+
+def status(db_path: Path, archive_dir: Path | None = None) -> dict:
+    """What's archived, what's still waiting to be pruned, last run. Read-only."""
+    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5)
+    try:
+        if not con.execute("SELECT 1 FROM sqlite_master WHERE name='archive_files'").fetchone():
+            return {"files": 0, "bytes": 0, "rows": 0, "rows_pruned": 0, "last_run": None}
+        files, size, rows = con.execute(
+            "SELECT COUNT(*), COALESCE(SUM(bytes), 0), COALESCE(SUM(rows), 0) FROM archive_files").fetchone()
+        pruned = con.execute("SELECT COALESCE(SUM(rows), 0) FROM archive_files WHERE pruned_ms IS NOT NULL").fetchone()[0]
+        last = con.execute("SELECT started_ms, finished_ms, prune, files, rows_archived, rows_pruned, error"
+                           " FROM archive_runs ORDER BY id DESC LIMIT 1").fetchone()
+        return {
+            "files": files, "bytes": size, "rows": rows, "rows_pruned": pruned,
+            "last_run": dict(zip(("started_ms", "finished_ms", "prune", "files", "rows_archived",
+                                  "rows_pruned", "error"), last)) if last else None,
+        }
+    finally:
+        con.close()

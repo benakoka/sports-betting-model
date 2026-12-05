@@ -514,8 +514,11 @@ function systemSheet() {
       <div class="row"><span class="mut">Prop prices</span><span>${pp.markets || 0} lines · ${ago(pp.last_ok_ms)}</span></div></div>
     <div class="box"><b>Live scores feed</b>${feeds || `<div class="row mut small"><span>Starts 20 minutes before the first tip.</span></div>`}</div>
     <div class="box"><div class="row"><b>Storage</b><span>${gb(st.disk_used_bytes)} of ${gb(st.disk_total_bytes)}</span></div><div class="disk"><i style="width:${Math.min(100, st.disk_used_pct)}%;background:${st.disk_used_pct > 85 ? "var(--bad)" : st.disk_used_pct > 70 ? "var(--warn)" : "var(--good)"}"></i></div>
-      <div class="row"><span class="mut">Fills up in</span><span>${st.days_until_full == null ? "measuring…" : st.days_until_full > 365 ? "over a year" : st.days_until_full + " days"}</span></div>
-      ${g ? `<div class="row"><span class="mut">Growing</span><span>${(g.bytes_per_hour / 1048576).toFixed(0)} MB an hour</span></div>` : ""}</div>
+      <div class="row"><span class="mut">Fills up in</span><span>${st.days_until_full != null ? (st.days_until_full > 365 ? "over a year" : st.days_until_full + " days") : st.daily_growth ? "not filling" : "measuring (takes a day)"}</span></div>
+      ${st.daily_growth ? `<div class="row"><span class="mut">Average a day</span><span>${st.daily_growth.bytes_per_day >= 0 ? "+" : "−"}${gb(Math.abs(st.daily_growth.bytes_per_day))}</span></div>` : ""}
+      ${g ? `<div class="row"><span class="mut">Growing now</span><span>${(g.bytes_per_hour / 1048576).toFixed(0)} MB an hour</span></div>` : ""}
+      ${st.archive && st.archive.files ? `<div class="row"><span class="mut">Archived</span><span>${gb(st.archive.bytes)} compressed${st.archive.last_run ? " · " + ago(st.archive.last_run.finished_ms || st.archive.last_run.started_ms) : ""}</span></div>` : ""}
+      ${st.archive && st.archive.last_run && st.archive.last_run.error ? `<div class="row"><span class="mut">Last archive run</span><span style="color:var(--bad)">failed</span></div>` : ""}</div>
     ${news ? `<div class="box"><b>News sources</b>${news}</div>` : ""}
     ${hl.kalshi_key_expires_ms ? `<div class="box"><div class="row"><b>Kalshi location check</b><span>Renew by ${new Date(hl.kalshi_key_expires_ms).toLocaleDateString([], { month: "short", day: "numeric" })}</span></div></div>` : ""}
     <div class="box"><div class="row"><b>Paper betting bot</b>${(() => { const stale = pa && pa.status !== "paused" && pa.updated_ms && Date.now() - pa.updated_ms > 10 * 60e3;

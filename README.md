@@ -115,6 +115,19 @@ Vultr, roughly $5–10/month). Budget ~40 GB of disk: a test run wrote about
 25 MB per hour of live games in polling mode, and streaming writes more.
 `deploy/sbm-logger.service` runs it under systemd with automatic restarts.
 
+### Keeping the disk from filling (order book archive)
+
+`sbm-archive.timer` runs `sbm archive run` at 4:15 AM Pacific. It copies
+`book_deltas` older than 2 days and `book_snapshots` / `top_of_book` older
+than 14 days to zstd Parquet under `data/archive/<table>/<date>/`, reads each
+file back and compares every value with SQLite, and lists it in the
+`archive_files` table. Only with `SBM_ARCHIVE_PRUNE=1` (or `DEFAULT_PRUNE` in
+`src/sbm/archive.py`) does it then delete those rows from SQLite; SQLite
+reuses the freed pages, so the database stops growing and disk use grows
+only by the compressed archive. `sbm archive status` shows what's archived;
+`sbm archive run --dry-run` counts what would go. Read the archive with
+`pandas.read_parquet("data/archive/book_deltas")`.
+
 ## Paper trading (fake money, real Kalshi prices)
 
 `sbm paper run` (systemd unit `sbm-paper`) runs a paper account that starts

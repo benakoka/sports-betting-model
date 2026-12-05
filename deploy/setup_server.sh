@@ -86,8 +86,11 @@ cp "$APP/deploy/sbm-news.service" /etc/systemd/system/sbm-news.service
 cp "$APP/deploy/sbm-dashboard.service" /etc/systemd/system/sbm-dashboard.service
 cp "$APP/deploy/sbm-live.service" /etc/systemd/system/sbm-live.service
 cp "$APP/deploy/sbm-paper.service" /etc/systemd/system/sbm-paper.service
+cp "$APP/deploy/sbm-archive.service" /etc/systemd/system/sbm-archive.service
+cp "$APP/deploy/sbm-archive.timer" /etc/systemd/system/sbm-archive.timer
 systemctl daemon-reload
 systemctl enable sbm-logger sbm-news sbm-live sbm-dashboard sbm-paper
+systemctl enable --now sbm-archive.timer
 [ -n "$RESTART" ] && systemctl restart $RESTART
 
 echo "== Kalshi reachability from this server"
@@ -104,5 +107,7 @@ curl -s -o /dev/null -w "espn scoreboard HTTP %{http_code}\n" https://site.api.e
 sudo -u sbm bash -c "cd $APP && .venv/bin/sbm live status"
 systemctl --no-pager status sbm-paper | head -10
 sudo -u sbm bash -c "cd $APP && .venv/bin/sbm paper status | head -30" || true
+systemctl list-timers sbm-archive.timer --no-pager | head -3 || true
+sudo -u sbm bash -c "cd $APP && .venv/bin/sbm archive status" || true
 curl -s -o /dev/null -w "dashboard HTTP %{http_code}\n" http://127.0.0.1:8080/api/health || true
 echo "== done"
