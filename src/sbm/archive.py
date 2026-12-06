@@ -87,9 +87,11 @@ CREATE TABLE IF NOT EXISTS archive_runs (
 class ArchiveSettings:
     db_path: Path
     archive_dir: Path
-    # Days kept in SQLite (whole Pacific days before today). Deltas are only
-    # needed to rebuild a live book from the latest per-minute snapshot; the
-    # snapshots and ticker feed back the app's charts and `sbm news impact`.
+    # Whole Pacific days kept in SQLite before today (0 = only today). Deltas
+    # are only needed to rebuild a live book from the latest per-minute
+    # snapshot, so last night's go at 4:15 AM; a game night writes 7+ GB of
+    # them. Snapshots back the app's charts (up to 7 days); the ticker feed
+    # backs `sbm news impact` (1-2 weeks).
     hot_days: dict[str, int]
     prune: bool = False
     # Rows read into memory at once, per table (the server has 2 GB shared
@@ -105,8 +107,8 @@ class ArchiveSettings:
             db_path=Path(db_path),
             archive_dir=Path(env.get("SBM_ARCHIVE_DIR") or Path(db_path).parent / "archive"),
             hot_days={
-                "book_deltas": int(env.get("SBM_HOT_DAYS_DELTAS", 2)),
-                "book_snapshots": int(env.get("SBM_HOT_DAYS_SNAPSHOTS", 14)),
+                "book_deltas": int(env.get("SBM_HOT_DAYS_DELTAS", 0)),
+                "book_snapshots": int(env.get("SBM_HOT_DAYS_SNAPSHOTS", 7)),
                 "top_of_book": int(env.get("SBM_HOT_DAYS_TOB", 14)),
             },
             prune=env.get("SBM_ARCHIVE_PRUNE", "1" if DEFAULT_PRUNE else "0").lower() in ("1", "true", "yes"),
@@ -346,17 +348,21 @@ def status(db_path: Path, archive_dir: Path | None = None) -> dict:
     """What's archived, what's still waiting to be pruned, last run. Read-only."""
     con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5)
     try:
-        if not con.execute("SELECT 1 FROM sqlite_master WHERE name='archive_files'").fetchone():
-            return {"files": 0, "bytes": 0, "rows": 0, "rows_pruned": 0, "last_run": None}
+        if not con.execute("SELECT 1 FROM sqlite_master WHERE name='archive_runs'").fetchone():
+            return {"files": 0, "bytes": 0, "rows": 0, "rows_pruned": 0, "last_run": None, "cleanups_ms": []}
         files, size, rows = con.execute(
             "SELECT COUNT(*), COALESCE(SUM(bytes), 0), COALESCE(SUM(rows), 0) FROM archive_files").fetchone()
         pruned = con.execute("SELECT COALESCE(SUM(rows), 0) FROM archive_files WHERE pruned_ms IS NOT NULL").fetchone()[0]
         last = con.execute("SELECT started_ms, finished_ms, prune, files, rows_archived, rows_pruned, error"
                            " FROM archive_runs ORDER BY id DESC LIMIT 1").fetchone()
+        cleanups = [r[0] for r in con.execute(
+            "SELECT finished_ms FROM archive_runs WHERE prune=1 AND error IS NULL AND finished_ms IS NOT NULL"
+            " ORDER BY id DESC LIMIT 10")]
         return {
             "files": files, "bytes": size, "rows": rows, "rows_pruned": pruned,
             "last_run": dict(zip(("started_ms", "finished_ms", "prune", "files", "rows_archived",
                                   "rows_pruned", "error"), last)) if last else None,
+            "cleanups_ms": cleanups,  # newest first: finished pruning runs
         }
     finally:
         con.close()

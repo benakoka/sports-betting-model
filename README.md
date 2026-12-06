@@ -118,15 +118,18 @@ Vultr, roughly $5–10/month). Budget ~40 GB of disk: a test run wrote about
 ### Keeping the disk from filling (order book archive)
 
 `sbm-archive.timer` runs `sbm archive run` at 4:15 AM Pacific. It copies
-`book_deltas` older than 2 days and `book_snapshots` / `top_of_book` older
-than 14 days to zstd Parquet under `data/archive/<table>/<date>/`, reads each
-file back and compares every value with SQLite, and lists it in the
-`archive_files` table. Only with `SBM_ARCHIVE_PRUNE=1` (or `DEFAULT_PRUNE` in
-`src/sbm/archive.py`) does it then delete those rows from SQLite; SQLite
-reuses the freed pages, so the database stops growing and disk use grows
-only by the compressed archive. `sbm archive status` shows what's archived;
-`sbm archive run --dry-run` counts what would go. Read the archive with
-`pandas.read_parquet("data/archive/book_deltas")`.
+`book_deltas` from before today (Pacific), `book_snapshots` older than 7 days
+and `top_of_book` older than 14 days to zstd Parquet under
+`data/archive/<table>/<date>/`, reads each file back and compares every value
+with SQLite, lists it in the `archive_files` table, and then deletes those rows
+from SQLite (`SBM_ARCHIVE_PRUNE=0` turns the delete off). SQLite reuses the
+freed pages, so the database file stays about the size of one game night plus
+a week of snapshots, and disk use grows only by the compressed archive.
+`sbm archive status` shows what's archived; `sbm archive run --dry-run` counts
+what would go. Read the archive with
+`pandas.read_parquet("data/archive/book_deltas")`. The app's "fills up in"
+compares disk use right after two nightly cleanups, so in-game peaks don't
+count as growth.
 
 ## Paper trading (fake money, real Kalshi prices)
 

@@ -46,7 +46,8 @@ id sbm >/dev/null 2>&1 || useradd --system --create-home --home-dir /home/sbm --
 mkdir -p "$APP"
 tmp=$(mktemp -d)
 tar -xzf "$TARBALL" -C "$tmp"
-# Which files does this deploy change? Byte compare (git archive resets mtimes).
+# Which files does this deploy change? (The nightly archive runs as its own
+# short-lived process, so changing it doesn't need the logger restarted.) Byte compare (git archive resets mtimes).
 # A dashboard-only change must not restart the logger: every restart drops a
 # few seconds of order book stream, which can't be fetched again later.
 command -v rsync >/dev/null || apt-get install -y -q rsync
@@ -57,7 +58,7 @@ if [ "$diff_ok" = 0 ] || [ ! -d "$APP/src" ] || [ "${SBM_RESTART:-}" = all ]; th
   RESTART="sbm-logger sbm-news sbm-live sbm-dashboard sbm-paper"
 elif [ -z "$changed" ]; then
   RESTART=""
-elif [ "$(printf '%s\n' "$changed" | grep -Evc '^(src/sbm/dashboard/|tests/|docs/|[^/]*\.md$)' || true)" = 0 ]; then
+elif [ "$(printf '%s\n' "$changed" | grep -Evc '^(src/sbm/dashboard/|src/sbm/archive\.py$|deploy/sbm-archive\.|tests/|docs/|[^/]*\.md$|\.env\.example$)' || true)" = 0 ]; then
   RESTART="sbm-dashboard"
 else
   RESTART="sbm-logger sbm-news sbm-live sbm-dashboard sbm-paper"
