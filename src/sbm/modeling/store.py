@@ -82,7 +82,18 @@ def connect(db_path: str | Path) -> sqlite3.Connection:
     con = sqlite3.connect(db_path, timeout=30)
     con.execute("PRAGMA journal_mode=WAL")
     con.executescript(SCHEMA)
+    _migrate(con)
     return con
+
+
+def _migrate(con: sqlite3.Connection) -> None:
+    """Columns added after the table was first created."""
+    cols = {r[1] for r in con.execute("PRAGMA table_info(prop_predictions)")}
+    if "p_without" not in cols:
+        # JSON {input group: P(yes) from the model refit without it}, for the
+        # per-input daily scorecard (scorecard.py)
+        con.execute("ALTER TABLE prop_predictions ADD COLUMN p_without TEXT")
+        con.commit()
 
 
 def write_predictions(con: sqlite3.Connection, sport: str, model: str, version: str,
@@ -112,6 +123,12 @@ def write_predictions(con: sqlite3.Connection, sport: str, model: str, version: 
     return len(rows)
 
 
+def _without_json(v) -> str | None:
+    if isinstance(v, dict) and v:
+        return json.dumps(v, separators=(",", ":"))
+    return None
+
+
 def write_prop_predictions(con: sqlite3.Connection, sport: str, model: str, version: str,
                            preds: pd.DataFrame, created_ms: int | None = None) -> int:
     """preds columns: ticker, event_ticker, game_id, player_name, athlete_id,
@@ -131,11 +148,12 @@ def write_prop_predictions(con: sqlite3.Connection, sport: str, model: str, vers
             _num(r.get("mu")), _num(r.get("min_pred")),
             int(pd.Timestamp(tip).timestamp() * 1000) if tip is not None and pd.notna(tip) else None,
             now,
+            _without_json(r.get("p_without")),
         ))
     con.executemany(
         "INSERT INTO prop_predictions (sport, model, model_version, kalshi_ticker, kalshi_event,"
         " game_id, player, player_id, team, stat, line, p_yes, pred_mean, pred_minutes, tip_ms,"
-        " created_ms) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+        " created_ms, p_without) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
     con.commit()
     return len(rows)
 

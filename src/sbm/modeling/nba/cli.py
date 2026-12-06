@@ -68,6 +68,12 @@ def run_model_command(args, settings) -> int:
                 verdict = "model beats Kalshi" if r["ll_model"] < r["ll_market"] else "Kalshi beats model"
                 print(f"  {r['kind']:<14} n={r['n']:<5} model {r['ll_model']:.4f}  Kalshi {r['ll_market']:.4f}  "
                       f"blend {r['ll_blend']:.4f}  ({verdict})")
+            inputs = SC.rolling_inputs(con)
+            if inputs:
+                print("prop model inputs, last 30 days (gain > 0 = the input made predictions better):")
+                for r in inputs:
+                    print(f"  {r['grp']:<9} n={r['n']:<5} with {r['ll_with']:.4f}  without {r['ll_without']:.4f}  "
+                          f"gain {r['gain'] * 1e4:+.1f}e-4  helped on {r['days_helped']}/{r['days']} days")
             from ...paper.sizing import SizingRules
 
             rules = SizingRules()

@@ -20,6 +20,7 @@ rolling 30-day numbers before concluding anything.
 
 from __future__ import annotations
 
+import json
 import math
 import sqlite3
 import time
@@ -52,6 +53,17 @@ CREATE TABLE IF NOT EXISTS model_gap_scorecard (
     created_ms INTEGER NOT NULL,
     UNIQUE (sport, day, family, bucket)
 );
+CREATE TABLE IF NOT EXISTS model_input_scorecard (
+    id INTEGER PRIMARY KEY,
+    sport TEXT NOT NULL,
+    day TEXT NOT NULL,              -- ET game date
+    grp TEXT NOT NULL,              -- prop model input group (props_extra.GROUPS)
+    n INTEGER NOT NULL,
+    ll_with REAL NOT NULL,          -- live prop model log loss (all inputs)
+    ll_without REAL NOT NULL,       -- same model refit without this input
+    created_ms INTEGER NOT NULL,
+    UNIQUE (sport, day, grp)
+);
 """
 
 GAP_BUCKETS = ((0.0, "0-3"), (0.03, "3-6"), (0.06, "6-10"), (0.10, "10-15"), (0.15, "15-20"), (0.20, "20+"))
@@ -76,6 +88,7 @@ class Scored:
     p_model: float
     p_market: float
     y: int
+    without: dict | None = None     # props: {input group: P(yes) without it}
 
 
 def _clip(p: float) -> float:
@@ -102,7 +115,7 @@ def collect(con: sqlite3.Connection, start_ms: int, end_ms: int, md_factory=None
     from ..paper.market import DbMarketData
 
     md_factory = md_factory or (lambda: DbMarketData(con))
-    picks: list[tuple[str, str, float, int]] = []  # (kind, ticker, p_yes, tip_ms)
+    picks: list[tuple] = []  # (kind, ticker, p_yes, tip_ms[, p_without json])
     if _table_exists(con, "model_predictions"):
         for home_t, away_t, p_home, tip in con.execute(
                 """SELECT p.kalshi_home_ticker, p.kalshi_away_ticker, p.p_home, p.tip_ms FROM model_predictions p
@@ -114,17 +127,19 @@ def collect(con: sqlite3.Connection, start_ms: int, end_ms: int, md_factory=None
             elif away_t:
                 picks.append(("game", away_t, 1 - float(p_home), int(tip)))
     if _table_exists(con, "prop_predictions"):
-        for ticker, stat, p_yes, tip in con.execute(
-                """SELECT p.kalshi_ticker, p.stat, p.p_yes, p.tip_ms FROM prop_predictions p
+        has_w = any(r[1] == "p_without" for r in con.execute("PRAGMA table_info(prop_predictions)"))
+        for ticker, stat, p_yes, tip, wj in con.execute(
+                f"""SELECT p.kalshi_ticker, p.stat, p.p_yes, p.tip_ms, {'p.p_without' if has_w else 'NULL'}
+                   FROM prop_predictions p
                    JOIN (SELECT kalshi_ticker, MAX(created_ms) m FROM prop_predictions
                          WHERE sport='nba' AND tip_ms>=? AND tip_ms<? AND created_ms<=tip_ms-?
                          GROUP BY kalshi_ticker) l
                      ON p.kalshi_ticker=l.kalshi_ticker AND p.created_ms=l.m""", (start_ms, end_ms, LEAD_MS)):
-            picks.append((f"prop_{stat}", ticker, float(p_yes), int(tip)))
+            picks.append((f"prop_{stat}", ticker, float(p_yes), int(tip), wj))
 
     out: list[Scored] = []
     md = md_factory()
-    for kind, ticker, p, tip in picks:
+    for kind, ticker, p, tip, *rest in picks:
         md.now_ms = int(time.time() * 1000)
         res = md.result(ticker)
         if res is None or res.result not in ("yes", "no"):
@@ -135,7 +150,13 @@ def collect(con: sqlite3.Connection, start_ms: int, end_ms: int, md_factory=None
         if mid is None or not (0 < mid < 1):
             continue
         day = datetime.fromtimestamp(tip / 1000, timezone.utc).astimezone(ET).strftime("%Y-%m-%d")
-        out.append(Scored(kind, day, p, float(mid), 1 if res.result == "yes" else 0))
+        without = None
+        if rest and rest[0]:
+            try:
+                without = {k: float(v) for k, v in json.loads(rest[0]).items()}
+            except (ValueError, TypeError, AttributeError):
+                without = None
+        out.append(Scored(kind, day, p, float(mid), 1 if res.result == "yes" else 0, without))
     return out
 
 
@@ -177,6 +198,35 @@ def summarize_gaps(rows: list[Scored]) -> list[dict]:
             for (d, f, b), v in sorted(groups.items())]
 
 
+def summarize_inputs(rows: list[Scored]) -> list[dict]:
+    """Per (day, input group): log loss of the live prop model vs the same
+    model refit without that input, on the same settled markets.
+    ll_without - ll_with > 0 means the input helped that day."""
+    groups: dict[tuple[str, str], list[float]] = {}
+    for r in rows:
+        for g, pw in (r.without or {}).items():
+            acc = groups.setdefault((r.day, g), [0, 0.0, 0.0])
+            acc[0] += 1
+            acc[1] += _ll(r.p_model, r.y)
+            acc[2] += _ll(pw, r.y)
+    return [{"day": d, "grp": g, "n": v[0], "ll_with": v[1] / v[0], "ll_without": v[2] / v[0]}
+            for (d, g), v in sorted(groups.items())]
+
+
+def rolling_inputs(con: sqlite3.Connection, days: int = 30) -> list[dict]:
+    """Per input group over the last `days`: n-weighted log loss with and
+    without it, and on how many days it helped. A negative 'gain' for weeks
+    is the signal to drop an input."""
+    if not _table_exists(con, "model_input_scorecard"):
+        return []
+    cut = (datetime.now(ET) - timedelta(days=days)).strftime("%Y-%m-%d")
+    q = """SELECT grp, SUM(n), SUM(n*ll_with)/SUM(n), SUM(n*ll_without)/SUM(n), COUNT(*),
+                  SUM(CASE WHEN ll_without > ll_with THEN 1 ELSE 0 END)
+           FROM model_input_scorecard WHERE sport='nba' AND day>=? GROUP BY grp ORDER BY grp"""
+    return [{"grp": g, "n": n, "ll_with": a, "ll_without": b, "gain": b - a, "days": d, "days_helped": h}
+            for g, n, a, b, d, h in con.execute(q, (cut,)).fetchall()]
+
+
 def kept_share(con: sqlite3.Connection, family: str = "prop", days: int = 30) -> dict:
     """Over the last `days`: share of the model's claimed gap that turned out
     real, overall and per bucket. Noisy until a few thousand markets."""
@@ -211,6 +261,12 @@ def run(con: sqlite3.Connection, days: int = 3, now: datetime | None = None) -> 
                    VALUES ('nba',?,?,?,?,?,?,?) ON CONFLICT (sport, day, family, bucket) DO UPDATE SET
                    n=excluded.n, claimed=excluded.claimed, realized=excluded.realized, created_ms=excluded.created_ms""",
                 (g["day"], g["family"], g["bucket"], g["n"], g["claimed"], g["realized"], ts))
+        for r in summarize_inputs(scored):
+            con.execute(
+                """INSERT INTO model_input_scorecard (sport, day, grp, n, ll_with, ll_without, created_ms)
+                   VALUES ('nba',?,?,?,?,?,?) ON CONFLICT (sport, day, grp) DO UPDATE SET n=excluded.n,
+                   ll_with=excluded.ll_with, ll_without=excluded.ll_without, created_ms=excluded.created_ms""",
+                (r["day"], r["grp"], r["n"], r["ll_with"], r["ll_without"], ts))
         for r in rows:
             con.execute(
                 """INSERT INTO model_scorecard (sport, day, kind, n, ll_model, ll_market, ll_blend,

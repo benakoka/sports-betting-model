@@ -55,3 +55,13 @@ def test_gap_scorecard_records_claimed_vs_realized(tmp_path):
     SC.run(con, days=2, now=now)  # idempotent
     assert con.execute("SELECT COUNT(*) FROM model_gap_scorecard").fetchone()[0] == 1
     assert SC.gap_bucket(0.2) == "20+" and SC.gap_bucket(-0.031) == "3-6" and SC.gap_bucket(0.0) == "0-3"
+
+
+def test_input_attribution_scored_per_group():
+    rows = [SC.Scored("prop_points", "2026-12-05", 0.7, 0.6, 1, {"wowy": 0.6, "travel": 0.72}),
+            SC.Scored("prop_points", "2026-12-05", 0.3, 0.4, 0, {"wowy": 0.4, "travel": 0.28}),
+            SC.Scored("prop_points", "2026-12-05", 0.5, 0.5, 1, None)]
+    out = {r["grp"]: r for r in SC.summarize_inputs(rows)}
+    assert out["wowy"]["n"] == 2
+    assert out["wowy"]["ll_without"] > out["wowy"]["ll_with"]      # wowy helped
+    assert out["travel"]["ll_without"] < out["travel"]["ll_with"]  # travel hurt

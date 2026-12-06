@@ -442,6 +442,49 @@ def load_espn_odds(game_ids: list[int], *, workers: int = 8) -> pd.DataFrame:
     return have[have.game_id.isin(set(int(g) for g in game_ids))]
 
 
+def load_espn_officials(game_ids: list[int], *, workers: int = 8) -> pd.DataFrame:
+    """Referee crew per game (game_id, ref, order) from the ESPN game file's
+    gameInfo.officials, which sits in the first ~40 KB. Cached per game,
+    misses included (a game with no officials yet is retried next time)."""
+    store = cache_dir() / "espn_officials.parquet"
+    have = pd.read_parquet(store) if store.exists() else pd.DataFrame(columns=["game_id", "ref", "order"])
+    todo = sorted(set(int(g) for g in game_ids) - set(have.game_id.astype(int)))
+    if todo:
+        log.info("fetching ESPN officials for %d games", len(todo))
+
+        def one(gid: int) -> list[dict]:
+            url = f"{HOOPR_RAW}/json/raw/{gid}.json"
+            with _client() as c:
+                for attempt in range(4):
+                    try:
+                        r = c.get(url, headers={"Range": "bytes=0-120000"})
+                    except httpx.TransportError:
+                        time.sleep(1 + attempt)
+                        continue
+                    if r.status_code in (200, 206):
+                        offs = _extract_json_value(r.text, "officials") or []
+                        out = [{"game_id": gid, "ref": o.get("displayName") or o.get("fullName"),
+                                "order": o.get("order")} for o in offs if isinstance(o, dict)]
+                        return out or [{"game_id": gid, "ref": None, "order": None}]
+                    if r.status_code == 404:
+                        return [{"game_id": gid, "ref": None, "order": None}]
+                    time.sleep(1 + attempt)
+            return []
+
+        rows = []
+        with ThreadPoolExecutor(workers) as ex:
+            for i, rs in enumerate(ex.map(one, todo)):
+                rows += rs
+                if (i + 1) % 500 == 0:
+                    log.info("  %d/%d", i + 1, len(todo))
+        new = pd.DataFrame(rows, columns=["game_id", "ref", "order"])
+        # keep misses only for past seasons' games; recent ones may get refs later
+        have = pd.concat([have, new], ignore_index=True).drop_duplicates(["game_id", "ref"], keep="last")
+        have.to_parquet(store, index=False)
+    have["game_id"] = have.game_id.astype(int)
+    return have[have.game_id.isin(set(int(g) for g in game_ids)) & have.ref.notna()]
+
+
 # --------------------------------------------------------------- Kalshi prices
 
 _MONTHS = {m: i for i, m in enumerate(
