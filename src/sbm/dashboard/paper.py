@@ -25,7 +25,10 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import re
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from . import data
 from .teams import team_info
@@ -54,6 +57,20 @@ def _account(con: sqlite3.Connection) -> dict | None:
     return rows[0] if rows else None
 
 
+_MON = {m: i for i, m in enumerate("JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC".split(), 1)}
+
+
+def game_day(game_key: str | None, tip_ms: int | None = None) -> str | None:
+    """The calendar day a game was played (YYYY-MM-DD, California time): from its
+    tip-off when known, else the date Kalshi puts in the key (26DEC04LALBOS)."""
+    if tip_ms:
+        return datetime.fromtimestamp(tip_ms / 1000, ZoneInfo("America/Los_Angeles")).strftime("%Y-%m-%d")
+    m = re.match(r"(\d{2})([A-Z]{3})(\d{2})", game_key or "")
+    if m and m.group(2) in _MON:
+        return f"20{m.group(1)}-{_MON[m.group(2)]:02d}-{m.group(3)}"
+    return None
+
+
 def _decorate(p: dict, games: dict[str, dict]) -> dict:
     """Add what the UI needs to draw a bet: picture, game state, plain title."""
     g = games.get(p.get("game_key") or "") or {}
@@ -66,6 +83,7 @@ def _decorate(p: dict, games: dict[str, dict]) -> dict:
         out["game_label"] = f"{a.get('name', a.get('code'))} at {h.get('name', h.get('code'))}"
         out["score"] = g.get("score")
         out["period"], out["clock"], out["tip_ms"] = g.get("period"), g.get("clock"), g.get("tip_ms")
+    out["game_day"] = game_day(p.get("game_key"), g.get("tip_ms"))
     # A game bet's ticker ends in the team it backs; a prop shows the player.
     team = None
     tk = p.get("ticker") or ""

@@ -215,8 +215,9 @@ function betTitle(b) {
 }
 // What the bet cost (price x contracts + Kalshi fee) and what it makes if it hits ($1 a contract, minus the bet).
 const betCost = (b) => (b.avg_price || 0) * (b.count || 0) + (b.fees || 0);
+// Bet $1.47 -> Pays $3.00 if it hits (the bet back plus winnings) -> profit +$1.53.
 function money(bet, win, betLabel = "Bet") {
-  return `<div class="money"><div><small>${betLabel}</small><b class="num">${usd(bet)}</b></div><i>→</i><div><small>Wins if it hits</small><b class="num up">+${usd(win)}</b></div></div>`;
+  return `<div class="money"><div><small>${betLabel}</small><b class="num">${usd(bet)}</b></div><i>→</i><div><small>If it hits</small><b class="num">${usd(bet + win)}</b></div><div class="profit"><small>Profit</small><b class="num up">+${usd(win)}</b></div></div>`;
 }
 function orderCard(o) {
   return `<div class="bet">${betPic(o, 40)}<div class="what">
@@ -332,8 +333,34 @@ function viewBets(d) {
   if ((pp.orders || []).length) h += `<h2>Waiting to fill <span class="count">${pp.orders.length}</span></h2>` + pp.orders.map(orderCard).join("");
   const totBet = pp.open.reduce((x, b) => x + betCost(b), 0);
   h += `<h2>Open bets <span class="count">${pp.open.length}</span></h2>` + (pp.open.length > 1 ? `<div class="small mut" style="margin:-4px 2px 10px">${usd(totBet)} bet in total</div>` : "") + (pp.open.map(openBet).join("") || `<div class="empty">No open bets. The bot bets when the model beats Kalshi's price by enough to cover fees.</div>`);
-  if (pp.settled.length) h += `<h2>Settled <span class="count">${pp.settled.length}</span></h2>` + pp.settled.slice(0, S.allSettled ? 100 : 8).map(doneBet).join("") +
-    (pp.settled.length > 8 ? `<div class="toggle"><button id="moreSettled">${S.allSettled ? "Show fewer" : `Show all ${pp.settled.length}`}</button></div>` : "");
+  if (pp.settled.length) {
+    // Settled bets grouped by the calendar day of their game. By default only the two
+    // most recent game days (normally today and yesterday) show; "Show all" opens the rest.
+    const groups = [];
+    for (const b of pp.settled) {
+      const k = b.game_day || dkey(b.closed_ms || b.opened_ms || Date.now());
+      let g = groups.find((x) => x.k === k);
+      if (!g) { g = { k, bets: [] }; groups.push(g); }
+      g.bets.push(b);
+    }
+    groups.sort((a, b) => (a.k < b.k ? 1 : -1));
+    const yd = new Date(); yd.setDate(yd.getDate() - 1);
+    const shown = S.allSettled ? groups : groups.slice(0, 2);
+    const hidden = pp.settled.length - shown.reduce((x, g) => x + g.bets.length, 0);
+    const label = (g) => {
+      if (g.k === dkey(Date.now())) return "Today";
+      if (g.k === dkey(yd.getTime())) return "Yesterday";
+      const [y, m, d] = g.k.split("-").map(Number);
+      return new Date(y, m - 1, d).toLocaleDateString([], { weekday: "long", month: "short", day: "numeric" });
+    };
+    h += `<h2>Settled <span class="count">${pp.settled.length}</span></h2>`;
+    h += shown.map((g) => {
+      const net = g.bets.reduce((x, b) => x + (b.pnl || 0), 0);
+      const word = net < -0.004 ? "Net loss" : "Net profit";
+      return `<div class="dayhead"><b>${esc(label(g))}</b><div class="small ${tone(net)}">${word}: <span class="num">${net < -0.004 ? "−" : ""}${usd(Math.abs(net))}</span></div></div>` + g.bets.map(doneBet).join("");
+    }).join("");
+    if (S.allSettled || hidden > 0) h += `<div class="toggle"><button id="moreSettled">${S.allSettled ? "Show fewer" : `Show all ${pp.settled.length} (${hidden} older)`}</button></div>`;
+  }
   if (st.by_strategy && st.by_strategy.length) h += `<h2>By strategy</h2><div class="box">${st.by_strategy.map((x) => `<div class="row"><span>${esc(x.label)} <span class="mut small">· ${x.bets} bet${x.bets === 1 ? "" : "s"}, ${x.wins} won</span></span><b class="num ${tone(x.pnl)}">${susd(x.pnl)}</b></div>`).join("")}</div>`;
   if (pp.log.length) h += `<h2>What the bot is doing</h2><div class="box log">${pp.log.slice(0, S.allLog ? 60 : 8).map((l) => `<div class="lg ${esc(l.level)}"><i></i><div><div>${esc(l.message)}</div><div class="mut small">${ago(l.ts_ms)}</div></div></div>`).join("")}
     ${pp.log.length > 8 ? `<div class="toggle"><button id="moreLog">${S.allLog ? "Show less" : "Show more"}</button></div>` : ""}</div>`;
