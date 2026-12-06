@@ -92,7 +92,7 @@ def report_availability(hist: pd.DataFrame, box: pd.DataFrame, game_ids: set[int
 
 
 def report_features(feat: pd.DataFrame, avail: dict, game_ids: set[int], *,
-                    actual_starters: bool = False) -> pd.DataFrame:
+                    actual_starters: bool = False, actual_sits: bool = False) -> pd.DataFrame:
     """feat with every "tonight" column recomputed for `game_ids` from who the
     report says will play (the live rules), instead of who actually played."""
     f = feat.copy()
@@ -109,9 +109,12 @@ def report_features(feat: pd.DataFrame, avail: dict, game_ids: set[int], *,
     last_start = last_start.fillna(False).astype(bool).values
     for i in np.flatnonzero(sel):
         r = f.iloc[i]
+        if pd.isna(r.athlete_id) or pd.isna(r.team_id):
+            continue
         a = avail.get((int(r.game_id), int(r.team_id)))
         row = pd.Series({"played": r.played_last == 1, "reason": prev_reason.iloc[i]})
-        hat[i] = PP._expected_to_play(row, int(r.athlete_id), a)
+        if not actual_sits:
+            hat[i] = PP._expected_to_play(row, int(r.athlete_id), a)
         if not actual_starters:
             starter[i] = bool(last_start[i]) and hat[i]
     f["played_hat"] = hat
