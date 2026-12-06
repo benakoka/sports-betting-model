@@ -312,11 +312,45 @@ def upcoming_player_rows(box: pd.DataFrame, games: pd.DataFrame, avail: dict | N
 # (log loss 0.4913 vs 0.4944 at T-60 min); the version without tonight's
 # absences didn't. See docs/nba_props_report.md.
 LIVE_MATCHUP = ("pvd", "opp_miss", "tm_miss", "h2h")
+# Extra input groups (props_extra.py) the live model uses: only the ones that
+# improved log loss in the Dec 2026 walk-forward test over 2024-25, 2025-26
+# and 2026-27 (docs/nba_prop_inputs_report.md).
+LIVE_EXTRA: tuple[str, ...] = ("shots", "wowy")
+
+
+def _attribution_models(hist: pd.DataFrame, stats: list[str], extra: tuple[str, ...]) -> dict:
+    """For each live input group, the same model refit without that group,
+    so every prediction can also store "what we'd have said without it" and
+    the daily scorecard can show which inputs help or hurt. The history only
+    changes when new games finish, so the refits are cached on disk and redone
+    at most once per new set of finished games."""
+    import hashlib
+    import pickle
+
+    from .data import cache_dir
+
+    sig = hashlib.sha1(repr((len(hist), str(hist.tip_utc.max()), sorted(stats), extra,
+                             P.MODEL_VERSION)).encode()).hexdigest()[:16]
+    path = cache_dir() / "prop_attribution_models.pkl"
+    if path.exists():
+        try:
+            cached = pickle.loads(path.read_bytes())
+            if cached.get("sig") == sig:
+                return cached["models"]
+        except Exception:  # noqa: BLE001 - a bad cache just means a refit
+            pass
+    models = {g: P.PropModel(stats, oracle=True, matchup=LIVE_MATCHUP,
+                             extra=tuple(x for x in extra if x != g)).fit(hist) for g in extra}
+    try:
+        path.write_bytes(pickle.dumps({"sig": sig, "models": models}))
+    except OSError as e:
+        log.warning("could not cache attribution models: %s", e)
+    return models
 
 
 def predict_open_props(stats: list[str], *, days_ahead: float = 2.0, now: pd.Timestamp | None = None,
                        markets: pd.DataFrame | None = None, db_path=None,
-                       train_from_season: int = 2021) -> pd.DataFrame:
+                       train_from_season: int = 2021, attribution: bool = True) -> pd.DataFrame:
     """Fit on every finished player-game and price every open Kalshi prop
     market for games in the next `days_ahead` days. With `db_path`, tonight's
     absences come from the news tracker's injury report and lineups."""
@@ -343,9 +377,21 @@ def predict_open_props(stats: list[str], *, days_ahead: float = 2.0, now: pd.Tim
     for c in P.BASE_STATS:
         allrows[c] = allrows[c].fillna(0.0)
     feat = P.add_matchup_features(P.build_features(allrows))
+    extra = tuple(LIVE_EXTRA)
+    if extra:
+        from . import props_extra as PX
+
+        off = D.load_espn_officials(feat.game_id.unique().tolist()) if "refs" in extra else None
+        feat = PX.add_extra_features(feat, extra, officials=off)
     hist = feat[~feat.upcoming.astype(bool) & (feat.season >= train_from_season)]
     fut = feat[feat.upcoming.astype(bool)]
-    model = P.PropModel(stats, oracle=True, matchup=LIVE_MATCHUP).fit(hist)
+    model = P.PropModel(stats, oracle=True, matchup=LIVE_MATCHUP, extra=extra).fit(hist)
+    attr = {}
+    if extra and attribution:
+        try:
+            attr = _attribution_models(hist, stats, extra)
+        except Exception as e:  # noqa: BLE001 - attribution must never block prices
+            log.warning("attribution models failed: %s", e)
 
     mk = PM.attach_games(mk, [season])
     mk = mk[mk.game_id.notna()].copy()
@@ -373,6 +419,10 @@ def predict_open_props(stats: list[str], *, days_ahead: float = 2.0, now: pd.Tim
         m["mu"] = model.predict_mean(x, stat)
         m["min_pred"] = model.min_model.predict(model._prep(x)[model._min_feats()].values)
         m["p_yes"] = model.prob_at_least(m.mu.values, m.threshold.values, stat)
+        if attr:
+            without = {g: am.prob_at_least(am.predict_mean(x, stat), m.threshold.values, stat)
+                       for g, am in attr.items()}
+            m["p_without"] = [{g: round(float(v[i]), 4) for g, v in without.items()} for i in range(len(m))]
         out.append(m)
     if not out:
         return pd.DataFrame()

@@ -34,7 +34,7 @@ from .data import NBA_TEAM_IDS, _season_file
 log = logging.getLogger(__name__)
 
 MODEL_NAME = "nba_props_nb"
-MODEL_VERSION = "0.1.0"
+MODEL_VERSION = "0.2.0"  # 0.2: + shot/rebound/assist measures and teammate with/without (Dec 2026)
 
 # stat -> box score columns summed
 STAT_COLS = {
@@ -46,13 +46,16 @@ STAT_COLS = {
     "blocks": ("blocks",),
     "pra": ("points", "rebounds", "assists"),
 }
-BASE_STATS = ["points", "rebounds", "assists", "threes", "steals", "blocks", "fga", "fta", "tov"]
+BASE_STATS = ["points", "rebounds", "assists", "threes", "steals", "blocks", "fga", "fta", "tov",
+              "fgm", "fg3a", "ftm", "oreb", "dreb", "pf"]
 
 BOX_COLS = ["game_id", "season", "season_type", "game_date_time", "athlete_id",
             "athlete_display_name", "athlete_jersey", "athlete_position_abbreviation",
             "team_id", "opponent_team_id", "home_away", "minutes", "points", "rebounds",
             "assists", "three_point_field_goals_made", "steals", "blocks",
             "field_goals_attempted", "free_throws_attempted", "turnovers", "starter",
+            "field_goals_made", "three_point_field_goals_attempted", "free_throws_made",
+            "offensive_rebounds", "defensive_rebounds", "fouls",
             "did_not_play", "reason", "active", "team_score", "opponent_team_score"]
 
 
@@ -69,7 +72,10 @@ def load_box(seasons: list[int]) -> pd.DataFrame:
     b = b[b.team_id.isin(NBA_TEAM_IDS) & b.opponent_team_id.isin(NBA_TEAM_IDS)]
     b = b[b.season_type.isin([2, 3, 5])]
     b = b.rename(columns={"three_point_field_goals_made": "threes", "field_goals_attempted": "fga",
-                          "free_throws_attempted": "fta", "turnovers": "tov"})
+                          "free_throws_attempted": "fta", "turnovers": "tov",
+                          "field_goals_made": "fgm", "three_point_field_goals_attempted": "fg3a",
+                          "free_throws_made": "ftm", "offensive_rebounds": "oreb",
+                          "defensive_rebounds": "dreb", "fouls": "pf"})
     for c in ["minutes"] + BASE_STATS:
         b[c] = pd.to_numeric(b[c], errors="coerce").fillna(0.0)
     b["tip_utc"] = pd.to_datetime(b.game_date_time, utc=True)
@@ -141,6 +147,9 @@ def add_missing_absences(b: pd.DataFrame, *, window: int = 10) -> pd.DataFrame:
                             on=["game_id", "team_id"], how="left")
     out = pd.concat([b, add[[c for c in b.columns if c in add.columns]]], ignore_index=True)
     out["synth"] = out.synth.fillna(False).astype(bool)
+    # A player traded mid-week can get a synthetic row for his old team in a game
+    # he actually played for the other side: keep the real row.
+    out = out.sort_values("synth").drop_duplicates(["game_id", "athlete_id"], keep="first")
     return out.sort_values(["tip_utc", "game_id"]).reset_index(drop=True)
 
 
@@ -380,12 +389,17 @@ ORACLE_EXTRA = ["starter_f", "team_out_tonight", "team_newly_out", "team_back_in
 
 # -------------------------------------------------------------------- model
 
+def _dedupe(cols: list[str]) -> list[str]:
+    return list(dict.fromkeys(cols))
+
+
 class PropModel:
     """Minutes model + per-stat mean models + NB dispersion."""
 
     def __init__(self, stats: list[str], oracle: bool = False, lines: bool = False,
-                 matchup: tuple[str, ...] = (), seed: int = 0):
+                 matchup: tuple[str, ...] = (), extra: tuple[str, ...] = (), seed: int = 0):
         self.stats = stats
+        self.extra = tuple(extra)
         self.oracle = oracle
         self.lines = lines
         self.matchup = matchup
@@ -399,13 +413,17 @@ class PropModel:
         if "tm_miss" in self.matchup or "opp_miss" in self.matchup:
             # missing teammates change minutes too
             extra = matchup_feature_names("pra", "tm_miss", self.oracle)
-        return MIN_FEATURES + (ORACLE_EXTRA if self.oracle else []) + (
-            LINE_FEATURES if self.lines else []) + extra
+        from .props_extra import min_features
+        ex = [f for g in self.extra for f in min_features(g)]
+        return _dedupe(MIN_FEATURES + (ORACLE_EXTRA if self.oracle else []) + (
+            LINE_FEATURES if self.lines else []) + extra + ex)
 
     def _stat_feats(self, stat):
         mf = [f for g in self.matchup for f in matchup_feature_names(stat, g, self.oracle)]
-        return ["min_pred"] + rate_features(stat) + ["pace_index", "is_home", "start_ewm"] + (
-            ORACLE_EXTRA if self.oracle else []) + (LINE_FEATURES if self.lines else []) + mf
+        from .props_extra import stat_features
+        ex = [f for g in self.extra for f in stat_features(g, stat)]
+        return _dedupe(["min_pred"] + rate_features(stat) + ["pace_index", "is_home", "start_ewm"] + (
+            ORACLE_EXTRA if self.oracle else []) + (LINE_FEATURES if self.lines else []) + mf + ex)
 
     @staticmethod
     def _prep(df):
@@ -464,6 +482,7 @@ def nb_sf(mu, n, a, b) -> np.ndarray:
 
 def walk_forward_probs(feat: pd.DataFrame, rows: pd.DataFrame, stats: list[str], *,
                        oracle: bool = False, lines: bool = False, matchup: tuple[str, ...] = (),
+                       extra: tuple[str, ...] = (), seed: int = 0,
                        train_from_season: int = 2019,
                        period: str = "M", pred_feat: pd.DataFrame | None = None) -> pd.DataFrame:
     """For each month covered by `rows` (player-game-threshold rows with
@@ -481,7 +500,7 @@ def walk_forward_probs(feat: pd.DataFrame, rows: pd.DataFrame, stats: list[str],
         train = feat[(feat.tip_utc < start) & (feat.season >= train_from_season)]
         log.info("props %s: fit on %d player-games (oracle=%s), predict %d rows",
                  p, len(train), oracle, len(chunk))
-        model = PropModel(stats, oracle=oracle, lines=lines, matchup=matchup).fit(train)
+        model = PropModel(stats, oracle=oracle, lines=lines, matchup=matchup, extra=extra, seed=seed).fit(train)
         idx = pd.MultiIndex.from_arrays([chunk.game_id, chunk.athlete_id])
         X = key.reindex(idx)
         ok = X.min_ewm10.notna().values
