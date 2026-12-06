@@ -154,6 +154,30 @@ class GrowthTracker:
             return None
         return {"window_hours": round(span_h), "bytes_per_day": (last[1] - first[1]) / span_h * 24}
 
+    def used_at(self, ts_ms: int, within_ms: int = 45 * 60 * 1000) -> int | None:
+        """Disk used at the first sample after `ts_ms` (within `within_ms`)."""
+        for t, u in self.disk_samples:
+            if ts_ms <= t <= ts_ms + within_ms:
+                return u
+        return None
+
+    def growth_between_cleanups(self, cleanups_ms: list[int], min_gap_h: float = 20.0) -> dict | None:
+        """Net disk growth per day measured right after one nightly cleanup to
+        right after a later one, so the night's games and the cleanup that
+        follows both count. None until there are two cleanups ~a day apart."""
+        points = [(t, self.used_at(t)) for t in sorted(cleanups_ms)]
+        points = [(t, u) for t, u in points if u is not None]
+        if len(points) < 2:
+            return None
+        last = points[-1]
+        older = [p for p in points[:-1] if last[0] - p[0] >= min_gap_h * 3_600_000]
+        if not older:
+            return None
+        first = older[0]
+        days = (last[0] - first[0]) / 86_400_000
+        return {"window_hours": round(days * 24), "bytes_per_day": (last[1] - first[1]) / days,
+                "basis": "after_cleanup"}
+
     def start(self) -> None:
         def loop() -> None:
             while not self._stop.is_set():
@@ -224,9 +248,18 @@ def health(con: sqlite3.Connection, db_path: Path, growth: GrowthTracker | None,
     sizes = file_sizes(db_path)
     du = shutil.disk_usage(db_path.parent)
     rates = growth.rates() if growth else None
-    daily = growth.daily_growth() if growth else None
+    arch = archive_status(db_path)
+    # The disk only fills if it keeps growing *after* the nightly cleanup, so
+    # the estimate compares disk use right after cleanups. Before two have
+    # run it shows raw growth for information but makes no estimate (the
+    # percent-full alerts below still apply).
+    daily = growth.growth_between_cleanups((arch or {}).get("cleanups_ms") or []) if growth else None
+    if daily is None and growth:
+        daily = growth.daily_growth()
+        if daily:
+            daily["basis"] = "before_cleanup"
     days_left = None
-    if daily and daily["bytes_per_day"] > 0:
+    if daily and daily["basis"] == "after_cleanup" and daily["bytes_per_day"] > 0:
         days_left = du.free / daily["bytes_per_day"]
 
     alerts: list[dict] = []
@@ -241,7 +274,12 @@ def health(con: sqlite3.Connection, db_path: Path, growth: GrowthTracker | None,
         alerts.append({"level": "warn", "text": f"Disk {used_pct:.0f}% full."})
     if days_left is not None and days_left < 14:
         alerts.append({"level": "bad" if days_left < 5 else "warn",
-                       "text": f"At the average daily growth the disk fills in {days_left:.1f} days."})
+                       "text": f"Even after the nightly cleanup the disk fills in {days_left:.1f} days."})
+    last_run = (arch or {}).get("last_run")
+    if last_run and last_run.get("error"):
+        alerts.append({"level": "bad", "text": "The nightly storage cleanup failed. Nothing was deleted; it retries tonight."})
+    elif last_run and now - (last_run.get("started_ms") or 0) > 36 * 3_600_000:
+        alerts.append({"level": "warn", "text": "The nightly storage cleanup hasn't run in over a day."})
     if kalshi_key_expires_ms:
         hours = (kalshi_key_expires_ms - now) / 3_600_000
         if hours < 0:
@@ -280,7 +318,7 @@ def health(con: sqlite3.Connection, db_path: Path, growth: GrowthTracker | None,
             "growth": rates,
             "daily_growth": daily,
             "days_until_full": round(days_left, 1) if days_left is not None else None,
-            "archive": archive_status(db_path),
+            "archive": arch,
         },
         "news_sources": news_sources,
         "kalshi_key_expires_ms": kalshi_key_expires_ms,

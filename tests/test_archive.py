@@ -150,3 +150,52 @@ def test_health_shows_archive(db):
     h = data.health(con, db, None)
     assert h["storage"]["archive"]["files"] > 0
     assert h["storage"]["days_until_full"] is None
+
+
+def test_default_hot_windows(tmp_path, monkeypatch):
+    for k in ("SBM_HOT_DAYS_DELTAS", "SBM_HOT_DAYS_SNAPSHOTS", "SBM_HOT_DAYS_TOB", "SBM_ARCHIVE_PRUNE"):
+        monkeypatch.delenv(k, raising=False)
+    s = archive.ArchiveSettings.from_env(tmp_path / "db")
+    assert s.hot_days == {"book_deltas": 0, "book_snapshots": 7, "top_of_book": 14} and s.prune
+
+
+def test_estimate_waits_for_two_cleanups(db):
+    s = settings(db, prune=True)
+    g = data.GrowthTracker(db)
+    now = data.now_ms()
+    # Raw growth looks scary (+6 GB in an evening), but no cleanup has run.
+    g.sample_disk(now - 30 * 3_600_000, 10 * 2**30)
+    g.sample_disk(now, 16 * 2**30)
+    con = data.connect_ro(db)
+    h = data.health(con, db, g)
+    assert h["storage"]["daily_growth"]["basis"] == "before_cleanup"
+    assert h["storage"]["days_until_full"] is None
+    con.close()
+    # Two cleanups a day apart; disk right after each: 20 GB then 20.5 GB.
+    archive.run(s)
+    archive.run(s)
+    w = sqlite3.connect(db)
+    ids = [r[0] for r in w.execute("SELECT id FROM archive_runs ORDER BY id")]
+    w.execute("UPDATE archive_runs SET finished_ms=? WHERE id=?", (now - 25 * 3_600_000, ids[0]))
+    w.execute("UPDATE archive_runs SET finished_ms=? WHERE id=?", (now - 3_600_000, ids[1]))
+    w.commit()
+    w.close()
+    g.disk_samples = [[now - 25 * 3_600_000 + 60_000, 20 * 2**30], [now - 10 * 3_600_000, 27 * 2**30],
+                      [now - 3_600_000 + 60_000, 20 * 2**30 + 2**29]]
+    con = data.connect_ro(db)
+    h = data.health(con, db, g)
+    d = h["storage"]["daily_growth"]
+    assert d["basis"] == "after_cleanup"
+    assert d["bytes_per_day"] == pytest.approx(2**29 / (24 / 24))
+    assert h["storage"]["days_until_full"] is not None
+    assert h["storage"]["archive"]["cleanups_ms"]
+
+
+def test_failed_cleanup_alerts(db):
+    w = archive.connect(db)
+    w.execute("INSERT INTO archive_runs (started_ms, finished_ms, prune, error) VALUES (?, ?, 1, 'boom')",
+              (data.now_ms(), data.now_ms()))
+    w.commit()
+    w.close()
+    con = data.connect_ro(db)
+    assert any("cleanup failed" in a["text"] for a in data.health(con, db, None)["alerts"])
