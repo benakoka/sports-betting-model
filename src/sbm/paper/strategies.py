@@ -147,6 +147,24 @@ def latest_news_ms(con: sqlite3.Connection, game_key: str | None, now_ms: int) -
     return int(row[0]) if row and row[0] is not None else None
 
 
+def lineups_known(con: sqlite3.Connection, game_key: str | None, now_ms: int) -> bool:
+    """Has nba.com posted a starting five (expected or confirmed) for both
+    teams? The prop model was trained on who actually started; fed only the
+    injury report and last game's starters it did worse than ignoring
+    injuries (log loss +0.005 in 2026-27, docs/nba_injury_report_backtest.md),
+    and better than Kalshi once the starters were right."""
+    g = game_of_key(game_key)
+    if not g or not _table_exists(con, "news_events"):
+        return False
+    rows = con.execute(
+        """SELECT e.team, COUNT(*) FROM news_events e
+           JOIN (SELECT event_key, MAX(id) AS id FROM news_events
+                 WHERE sport='nba' AND source='nba_lineups' AND game_date=? AND matchup=? AND detected_ms<=?
+                 GROUP BY event_key) l ON e.id=l.id
+           WHERE e.status='starting' GROUP BY e.team""", (g[0], g[1], now_ms)).fetchall()
+    return sum(1 for _, n in rows if n >= 5) >= 2
+
+
 def _stat_word(stat: str) -> str:
     return {"points": "points", "rebounds": "rebounds", "assists": "assists", "threes": "threes",
             "pra": "pts+reb+ast", "steals": "steals", "blocks": "blocks"}.get(stat, stat)

@@ -96,6 +96,21 @@ def run_model_command(args, settings) -> int:
         print(md)
         return 0
 
+    if args.model_cmd == "injury-backtest":
+        import pandas as pd
+
+        from . import injury_backtest as IB
+
+        stats = [x.strip() for x in args.stats.split(",") if x.strip()]
+        res = IB.run(stats, pd.read_parquet(args.history), minutes_before=args.minutes_before, rps=args.rps)
+        out = Path(args.out)
+        out.mkdir(parents=True, exist_ok=True)
+        md = IB.report_markdown(res)
+        (out / f"nba_injury_backtest_t{int(args.minutes_before)}.md").write_text(md)
+        res["rows"].to_parquet(out / f"nba_injury_backtest_t{int(args.minutes_before)}_rows.parquet")
+        print(md)
+        return 0
+
     if args.model_cmd == "props-predict":
         from . import prop_pipeline as PP
         from .props import MODEL_NAME as PROP_MODEL, MODEL_VERSION as PROP_VERSION

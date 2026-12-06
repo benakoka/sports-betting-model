@@ -195,7 +195,8 @@ def _prop(con, pid, line, p_yes, bid, ask, team="SAS", ts=T0 - 60_000):
 
 def _prop_engine(tmp_path):
     con = _db(tmp_path)
-    return con, PaperEngine(con, DbMarketData(con), EngineConfig(strategies=("prop_model",)))
+    return con, PaperEngine(con, DbMarketData(con), EngineConfig(strategies=("prop_model",),
+                                                                 props_need_lineups=False))
 
 
 def test_prop_blend_is_0_3_and_bets_a_real_edge(tmp_path):
@@ -345,3 +346,28 @@ def test_refresher_reprices_props_on_news(tmp_path):
         assert not r._news_since(T0 - 10_000)
     finally:
         svc.now_ms = real
+
+
+def _starters(tmp_path, team, n=5, ts=T0 - 600_000):
+    from sbm.news.store import NewsStore
+    ns = NewsStore(tmp_path / "db.sqlite3")
+    for i in range(n):
+        ns.conn.execute(
+            "INSERT INTO news_events (sport, detected_ms, source, kind, headline, event_key, is_baseline,"
+            " game_date, matchup, team, status) VALUES ('nba',?,'nba_lineups','lineup','x',?,1,"
+            "'2026-12-04','SAS@DAL',?,'starting')", (ts, f"g|{team}{i}", team))
+    ns.conn.commit()
+    ns.conn.close()
+
+
+def test_props_wait_for_both_starting_fives(tmp_path):
+    con = _db(tmp_path)
+    eng = PaperEngine(con, DbMarketData(con), EngineConfig(strategies=("prop_model",)))
+    _prop(con, "A", 15, 0.62, 0.47, 0.48)
+    _starters(tmp_path, "SAS")
+    eng.step(T0)
+    assert con.execute("SELECT COUNT(*) FROM paper_orders").fetchone()[0] == 0
+    assert any("starting fives" in r[0] for r in con.execute("SELECT message FROM paper_log WHERE level='skip'"))
+    _starters(tmp_path, "DAL")
+    eng.step(T0 + 20_000)
+    assert con.execute("SELECT COUNT(*) FROM paper_orders").fetchone()[0] == 1

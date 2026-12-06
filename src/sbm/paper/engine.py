@@ -49,6 +49,7 @@ class EngineConfig:
     control_path: Path | None = None
     equity_every_ms: int = 60_000
     skip_log_every_ms: int = 3600_000      # repeat the same "skipped" note at most hourly
+    props_need_lineups: bool = True        # bet props only once nba.com lists both starting fives
 
     def settings_json(self) -> str:
         d = self.rules.as_dict()
@@ -350,7 +351,8 @@ class PaperEngine:
         # Evaluate every candidate, then place the best ones first.
         scored = []
         cands = self.candidates(ts)
-        blocked = self._gap_screen(cands, aid, ts) | self._news_screen(cands, aid, ts)
+        blocked = (self._gap_screen(cands, aid, ts) | self._news_screen(cands, aid, ts)
+                   | self._lineup_screen(cands, aid, ts))
         held = set()
         for c in cands:
             if c.ticker in busy_tickers or f"{c.strategy}|{c.group}" in taken_groups:
@@ -424,6 +426,33 @@ class PaperEngine:
                 self._log(aid, ts, "skip", c.strategy, None,
                           f"Holding {c.game_key} bets: the lineup or injury report changed at {at}, after the "
                           "model's last projection. Re-pricing now; bets resume once the model has seen it.")
+        return blocked
+
+    def _lineup_screen(self, cands: list[S.Candidate], aid: int, ts: int) -> set[str]:
+        """Prop groups of games whose starting fives aren't posted yet."""
+        if not self.cfg.props_need_lineups:
+            return set()
+        known: dict[str, bool] = {}
+        blocked: set[str] = set()
+        for c in cands:
+            if c.strategy != "prop_model":
+                continue
+            if c.game_key not in known:
+                try:
+                    known[c.game_key] = S.lineups_known(self.con, c.game_key, ts)
+                except sqlite3.Error:
+                    log.exception("reading lineups for %s failed", c.game_key)
+                    known[c.game_key] = False
+                if not known[c.game_key]:
+                    key = ("no-lineups", c.game_key)
+                    last = self._skip_seen.get(key)
+                    if last is None or ts - last >= self.cfg.skip_log_every_ms:
+                        self._skip_seen[key] = ts
+                        self._log(aid, ts, "skip", "prop_model", None,
+                                  f"Waiting on {c.game_key} props: nba.com hasn't posted both starting fives. "
+                                  "Without them the prop model tested worse than ignoring injuries.")
+            if not known[c.game_key]:
+                blocked.add(c.group)
         return blocked
 
     def _gap_screen(self, cands: list[S.Candidate], aid: int, ts: int) -> set[str]:
