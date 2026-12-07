@@ -170,6 +170,7 @@ def build(path: Path, seed: int = 7) -> dict:
                     " VALUES ('nba',?,?,?,?,?,'injury',?,?,?,?, '{}')",
                     (now - (i * 40 + 5) * 60_000, now - (i * 40 + 4) * 60_000, "nba_injury_report", team, player, status, prev, head, "https://www.nba.com/"))
     con.execute("INSERT OR REPLACE INTO news_sources_status (source, last_ok_ms, events_total) VALUES ('nba_injury_report', ?, 4)", (now - 60_000,))
+    lc.commit()
     _paper(con, games, prices, now, rnd)
     con.commit()
     lc.commit()
@@ -192,7 +193,8 @@ def _paper(con: sqlite3.Connection, games: list, prices: dict, now: int, rnd: ra
       CREATE TABLE IF NOT EXISTS paper_log (id INTEGER PRIMARY KEY, account_id INTEGER, ts_ms INTEGER, level TEXT, strategy TEXT,
         ticker TEXT, message TEXT);""")
     start = now - 30 * H
-    settings = {"max_bet_pct": 0.05, "min_edge": 0.03, "daily_loss_limit": 0.2, "strategies": ["game_model", "prop_model"]}
+    settings = {"max_bet_pct": 0.05, "min_edge": 0.03, "daily_loss_limit": 0.2, "strategies": ["game_model", "prop_model"],
+                "manual_orders": "Bet now or Veto on a waiting order, from the app"}
     cash = 100.0
     fees = 0.0
     realized = 0.0
@@ -248,12 +250,33 @@ def _paper(con: sqlite3.Connection, games: list, prices: dict, now: int, rnd: ra
     con.execute("INSERT INTO paper_equity VALUES (1, ?, ?, 0, ?)", (now, cash, final))
     con.execute("CREATE TABLE IF NOT EXISTS paper_orders (id INTEGER PRIMARY KEY, account_id INTEGER, ts_ms INTEGER, ticker TEXT, title TEXT,"
                 " side TEXT, order_type TEXT, price REAL, count INTEGER, filled INTEGER, status TEXT, status_reason TEXT, expires_ms INTEGER,"
-                " strategy TEXT, model_p REAL, market_p REAL, edge REAL, reason TEXT, game_key TEXT, market_kind TEXT, player_name TEXT)")
+                " strategy TEXT, model_p REAL, market_p REAL, edge REAL, reason TEXT, game_key TEXT, market_kind TEXT, player_name TEXT,"
+                " player_id TEXT)")
     key, away, home = games[5][0], games[5][1], games[5][2]
     con.execute("INSERT INTO paper_orders (account_id, ts_ms, ticker, title, side, order_type, price, count, filled, status, expires_ms,"
                 " strategy, model_p, market_p, edge, reason, game_key, market_kind) VALUES (1,?,?,?, 'yes','maker',.31,6,2,'resting',?,"
                 " 'game_model',.36,.33,.05,'Model 36% vs Kalshi 33c: bidding 31c',?,'game')",
                 (now - 15 * 60_000, f"KXNBAGAME-{key}-{away}", f"{away} to win", games[5][3], key))
+    # A waiting prop bid, with the player's last five games in the live feed for its bars.
+    pre = [p for p in prices.values() if p["game_key"] == key and p["stat"] == "points"]
+    if pre:
+        p = sorted(pre, key=lambda x: x["line"])[len(pre) // 2]
+        con.execute("INSERT INTO paper_orders (account_id, ts_ms, ticker, title, side, order_type, price, count, filled, status,"
+                    " expires_ms, strategy, model_p, market_p, edge, reason, game_key, market_kind, player_name, player_id)"
+                    " VALUES (1,?,?,?,'yes','maker',?,8,0,'resting',?,'prop_model',?,?,.04,'Model vs Kalshi',?,'prop_points',?,?)",
+                    (now - 5 * 60_000, p["ticker"], f"{p['player_name']} {p['line']}+ points", max(.05, round(p["bid"], 2)),
+                     games[5][3], min(.95, p["ask"] + .05), p["bid"], key, p["player_name"], p["player_id"]))
+        team = next((t for t in (away, home) if any(n == p["player_name"] for n, _ in ROSTERS[t])), away)
+        for d, opp in zip(range(9, 1, -2), ["BOS", "LAL", "MIA", "NYK", "PHX"]):
+            k = _key(now - d * 24 * H, team, opp)
+            con.execute("INSERT OR IGNORE INTO live_games (sport, game_key, event_ticker, away, home, start_ms, status, away_score,"
+                        " home_score, final_ms, updated_ms) VALUES ('nba',?,?,?,?,?,'closed',?,?,?,?)",
+                        (k, f"KXNBAGAME-{k}", team, opp, now - d * 24 * H, rnd.randint(95, 125), rnd.randint(95, 125),
+                         now - d * 24 * H, now))
+            con.execute("INSERT OR REPLACE INTO live_player_stats (source, game_key, player_id, player_name, team, points,"
+                        " rebounds, assists, threes, minutes, pra, updated_ms) VALUES ('kalshi',?,?,?,?,?,5,4,2,32,?,?)",
+                        (k, p["player_id"], p["player_name"], team, (pts := max(0, int(p["line"] + rnd.randint(-7, 7)))),
+                         pts + 9, now))
     for i, (lvl, msg) in enumerate([
             ("info", "Bought 9 MIL/CLE home YES at 44c: model 51% vs 44c"),
             ("skip", "Skipped DAL at MIN: edge 1.2% is below 3%"),

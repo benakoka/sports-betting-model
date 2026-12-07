@@ -137,6 +137,12 @@ def spots(con: sqlite3.Connection, games: list[dict], props: list[dict], paper_v
                           "player": p.get("player"), "player_id": p.get("player_id"), "stat": p["stat"],
                           "photo": p.get("photo"), "initials": p.get("initials"), "projection": p.get("projection")})
 
+    vetoed: set[str] = set()
+    try:
+        aid = (pv.get("account") or {}).get("id")
+        vetoed = {r[0] for r in con.execute("SELECT ticker FROM paper_vetoes WHERE account_id=?", (aid,))}
+    except sqlite3.Error:  # engine hasn't created the table yet
+        pass
     ladder_gap, team_alarm = _prop_screens(props, rules)
     out = []
     for c in cands:
@@ -164,7 +170,9 @@ def spots(con: sqlite3.Connection, games: list[dict], props: list[dict], paper_v
                       "projection, so the bot skips them all.")
         elif e["edge"] < rules.min_edge:
             continue  # after blending with Kalshi and fees there's no real edge: not a spot
-        if status is None and c["ticker"] in held_tickers:
+        if status is None and c["ticker"] in vetoed:
+            status, reason = "veto", "You vetoed this one, so the bot won't bet it."
+        elif status is None and c["ticker"] in held_tickers:
             status, reason = "bet", "The bot has this bet."
         elif status is None and ((c["kind"] == "game" and c["game_key"] in held_games) or
                                  (c["kind"] == "prop" and (c["game_key"], c.get("player_id"), c.get("stat")) in held_lines)):
@@ -179,6 +187,6 @@ def spots(con: sqlite3.Connection, games: list[dict], props: list[dict], paper_v
             status, reason = "ready", "In the betting window: the bot should bet this on its next check."
         out.append({**c, "edge": round(e["edge"], 4), "gap": round(e["gap"], 4), "mid": e["mid"],
                     "price": e["price"], "status": status, "reason": reason})
-    rank = {"bet": 0, "ready": 0, "held": 1, "later": 1, "injury": 2, "gap": 3}
+    rank = {"bet": 0, "ready": 0, "held": 1, "later": 1, "injury": 2, "gap": 3, "veto": 3}
     out.sort(key=lambda x: (rank[x["status"]], -x["edge"]))
     return out[:limit]

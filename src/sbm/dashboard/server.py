@@ -107,6 +107,10 @@ class App:
                 health["alerts"] += paper.alerts(pv, data.now_ms())
                 props = live_view.props(con, self.prices, self.sport)
                 try:
+                    self._order_history(con, pv, props, games)
+                except Exception:  # the last-5 bars are a nice-to-have
+                    log.exception("order history failed")
+                try:
                     best = spots.spots(con, games, props, pv, data.now_ms())
                 except Exception:  # never let the spots panel take the app down
                     log.exception("best spots failed")
@@ -133,6 +137,43 @@ class App:
         finally:
             con.close()
         raise KeyError(path)
+
+    def _order_history(self, con: sqlite3.Connection, pv: dict, props: list[dict], games: list[dict]) -> None:
+        """For each waiting order: the last 5 games of its player stat (or team
+        margin), the line, and what buying now at Kalshi's ask would cost."""
+        from ..paper import fees as F
+        from ..paper.market import DbMarketData
+        from . import history
+
+        if not pv or not pv.get("exists"):
+            return
+        by_ticker = {p["ticker"]: p for p in props}
+        md = DbMarketData(con)
+        md.now_ms = data.now_ms()
+        cmds = {c.get("order_id"): c.get("action") for c in paper.read_commands(self.db_path.parent)
+                if data.now_ms() - int(c.get("ms") or 0) < 600_000}
+        for o in pv.get("orders") or []:
+            o["pending"] = cmds.get(o.get("id"))
+            tk = o.get("ticker") or ""
+            stat = paper.prop_stat(o)
+            pr = by_ticker.get(tk) or {}
+            if stat:
+                line = pr.get("line") if pr.get("line") is not None else paper.prop_line(con, o)
+                o["hist"] = {"kind": "prop", "stat": stat, "label": live_view.STAT_LABEL.get(stat, stat),
+                             "line": line, "games": history.player_games(
+                                 con, o.get("player_name") or pr.get("player"), o.get("player_id"), stat,
+                                 before=o.get("game_day"))}
+            else:
+                code = tk.rsplit("-", 1)[-1]
+                o["hist"] = {"kind": "game", "stat": "margin", "label": "margin", "line": 0,
+                             "games": history.team_games(con, code)}
+            book = md.book(tk)
+            ask = book.best_ask(o.get("side") or "yes") if book else None
+            o["ask_now"] = ask
+            left = o.get("left") or 0
+            if ask is not None and left:
+                fee = F.order_fee([(ask, left)], maker=False, maker_fee_series=F.has_maker_fee(tk))
+                o["cost_now"] = round(ask * left + fee, 2)
 
     def _health(self, con: sqlite3.Connection) -> dict:
         h = data.health(con, self.db_path, self.growth, self.kalshi_key_expires_ms)
@@ -244,6 +285,11 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                     self._json(401, {"error": "locked"})
                     return
                 try:
+                    if str(body.get("action")) in ("take", "veto"):
+                        cmd = paper.write_command(app.db_path.parent, str(body.get("action")), body.get("order_id"))
+                        log.warning("Paper order command: %s", cmd)
+                        self._json(200, {"ok": True, "command": cmd})
+                        return
                     acct = (app.route("/api/paper", {}).get("account") or {}).get("id")
                     body_out = paper.write_control(app.db_path.parent, str(body.get("action")), acct,
                                                    float(body.get("start_cash") or 100))
