@@ -138,6 +138,15 @@ CREATE TABLE IF NOT EXISTS paper_groups (
     tip_ms INTEGER
 );
 
+-- markets Ben vetoed in the app: the bot never bets them again
+CREATE TABLE IF NOT EXISTS paper_vetoes (
+    account_id INTEGER NOT NULL,
+    ticker TEXT NOT NULL,
+    ts_ms INTEGER NOT NULL,
+    order_id INTEGER,
+    PRIMARY KEY (account_id, ticker)
+);
+
 CREATE TABLE IF NOT EXISTS paper_log (
     id INTEGER PRIMARY KEY,
     account_id INTEGER,
