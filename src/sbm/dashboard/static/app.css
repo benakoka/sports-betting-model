@@ -210,7 +210,7 @@ body.noscroll { overflow: hidden; }
 .btn.sm { width: auto; padding: 8px 14px; font-size: 14px; flex: none; }
 .btn.danger { color: var(--bad); }
 .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 4px 0 6px; }
-.stats div { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 10px 10px 9px; }
+.stats > * { background: var(--card); text-align: left; color: inherit; font: inherit; border: 1px solid var(--line); border-radius: 14px; padding: 10px 10px 9px; }
 .stats b { display: block; font-size: 19px; line-height: 1.15; }
 .stats span { font-size: 12px; color: var(--mut); }
 .bet { display: flex; gap: 12px; align-items: center; background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 12px 14px; margin-bottom: 10px; width: 100%; text-align: left; }
@@ -260,3 +260,43 @@ body.noscroll { overflow: hidden; }
 .dayhead .up { color: var(--good); }
 .dayhead .down { color: var(--bad); }
 .dayhead:first-of-type { margin-top: 4px; }
+
+/* foldable Bets sections */
+h2.fold { cursor: pointer; user-select: none; -webkit-user-select: none; }
+h2.fold .caret { margin-left: auto; width: 9px; height: 9px; border-right: 2px solid var(--mut); border-bottom: 2px solid var(--mut); transform: rotate(45deg); margin-right: 6px; transition: transform .15s; }
+h2.fold.shut .caret { transform: rotate(-45deg); }
+.bet .had { color: var(--ink); font-size: 13.5px; font-weight: 500; }
+.bet .chev { font-style: normal; color: var(--mut); font-size: 22px; padding-left: 2px; }
+.stats > button:active { opacity: .7; }
+/* pop-ups */
+.pop { position: fixed; inset: 0; z-index: 60; background: rgba(0,0,0,.5); display: flex; align-items: flex-end; justify-content: center; padding: 0 0 env(safe-area-inset-bottom); }
+.popcard { background: var(--bg); width: 100%; max-width: 560px; max-height: 88vh; overflow-y: auto; border-radius: 22px 22px 0 0; padding: 16px 16px calc(20px + env(safe-area-inset-bottom)); box-shadow: 0 -8px 30px rgba(0,0,0,.25); }
+@media (min-width: 600px) { .pop { align-items: center; } .popcard { border-radius: 22px; } }
+.pophead { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; margin-bottom: 10px; }
+.pophead .d { color: var(--mut); font-size: 13px; }
+.popbig { font-size: 30px; font-weight: 700; line-height: 1.1; }
+.pop .x { font-size: 26px; line-height: 1; width: 36px; height: 36px; border-radius: 50%; background: var(--card); border: 1px solid var(--line); color: var(--mut); flex: none; }
+.seg { display: flex; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 3px; margin: 4px 0 12px; }
+.seg button { flex: 1; padding: 7px 0; border-radius: 9px; font-size: 13.5px; font-weight: 600; color: var(--mut); }
+.seg button.on { background: var(--bg); color: var(--ink); box-shadow: 0 1px 3px rgba(0,0,0,.15); }
+.popchart { height: 150px; }
+.popbtns { display: flex; flex-direction: column; gap: 8px; }
+.popbtns .btn { width: 100%; }
+/* last 5 games */
+.l5 { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 14px 12px 12px; }
+.l5bars { position: relative; display: flex; gap: 10px; align-items: flex-start; }
+.l5b { flex: 1; display: flex; flex-direction: column; align-items: center; min-width: 0; }
+.l5col { position: relative; width: 100%; height: 120px; }
+.l5col i { position: absolute; left: 12%; right: 12%; border-radius: 8px 8px 3px 3px; background: var(--mut); }
+.l5col i.neg { border-radius: 3px 3px 8px 8px; }
+.l5col i.good { background: var(--good); } .l5col i.bad { background: var(--bad); }
+.l5b b { font-size: 15px; margin-top: 6px; } .l5b span { font-size: 11.5px; color: var(--mut); line-height: 1.25; }
+.l5ref { position: absolute; left: 0; right: 0; border-top: 1.5px dashed var(--mut); z-index: 1; pointer-events: none; }
+.l5ref span { position: absolute; right: 0; top: -18px; font-style: normal; font-size: 12px; font-weight: 600; color: var(--ink); background: var(--card); padding: 0 3px; border-radius: 4px; }
+.l5ref.zero { border-top-style: solid; opacity: .5; }
+.wlbars { display: flex; gap: 6px; align-items: flex-end; overflow-x: auto; padding: 4px 0; }
+.wlday { flex: 1; min-width: 34px; display: flex; flex-direction: column; align-items: center; }
+.wlcols { display: flex; gap: 3px; align-items: flex-end; width: 100%; justify-content: center; border-bottom: 1px solid var(--line); }
+.wlcols i { width: 40%; max-width: 18px; min-height: 2px; border-radius: 4px 4px 0 0; }
+.wlcols i.good { background: var(--good); } .wlcols i.bad { background: var(--bad); }
+.wlday b { font-size: 12.5px; margin-top: 4px; } .wlday span { font-size: 11px; color: var(--mut); }

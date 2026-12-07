@@ -23,6 +23,7 @@ Every table is optional so the app works before the engine exists.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sqlite3
 import re
@@ -30,10 +31,13 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import data
+from . import data, history
 from .teams import team_info
 
+log = logging.getLogger(__name__)
+
 CONTROL_FILE = "paper_control.json"
+COMMANDS_FILE = "paper_commands.json"  # Bet now / Veto on a waiting order (sbm.paper.engine)
 STRATEGY_LABEL = {"game_model": "Game winner model", "prop_model": "Player prop model",
                   "inprop_model": "In-game prop model",
                   "prop_model_learn": "Learning bets: props (tiny, smaller edges)",
@@ -102,6 +106,60 @@ def _decorate(p: dict, games: dict[str, dict]) -> dict:
     return out
 
 
+_SHORT = {"points": "pts", "rebounds": "reb", "assists": "ast", "threes": "3PM", "steals": "stl", "blocks": "blk",
+          "pra": "PRA"}
+
+
+def prop_stat(p: dict) -> str | None:
+    """'prop_points' -> 'points'; None for game markets."""
+    k = (p.get("market_kind") or "")
+    return k[5:] if k.startswith("prop_") else None
+
+
+def prop_line(con: sqlite3.Connection, p: dict) -> float | None:
+    """The number a prop needs (25 for '25+ points'): the live feed's line, else the title's."""
+    if data.table_exists(con, "live_prop_lines"):
+        r = con.execute("SELECT line FROM live_prop_lines WHERE ticker=?", (p.get("ticker"),)).fetchone()
+        if r and r[0] is not None:
+            return float(r[0])
+    m = re.search(r"(\d+(?:\.\d+)?)\+", p.get("title") or "")
+    return float(m.group(1)) if m else None
+
+
+def _num(v: float) -> str:
+    return str(int(v)) if float(v).is_integer() else f"{v:g}"
+
+
+def outcome(con: sqlite3.Connection, p: dict) -> dict | None:
+    """How a settled bet's stat actually finished, win or lose: 'Had 7 reb · needed 8+'."""
+    stat, no = prop_stat(p), (p.get("side") or "yes") == "no"
+    if stat is None:
+        sc, team = p.get("score") or {}, (p.get("team") or {}).get("code")
+        a, h = (p.get("game_key") or "")[7:10], (p.get("game_key") or "")[10:13]
+        if team and sc.get("away") is not None and sc.get("home") is not None:
+            us, them = (sc["home"], sc["away"]) if team == h else (sc["away"], sc["home"])
+            m = us - them
+            return {"value": m, "text": f"Final {us}–{them} · {(p.get('team') or {}).get('name', team)} "
+                                        f"{'won' if m > 0 else 'lost'} by {abs(m)}"}
+        return None
+    val = None
+    if data.table_exists(con, "live_prop_progress"):
+        r = con.execute("SELECT current FROM live_prop_progress WHERE ticker=?", (p.get("ticker"),)).fetchone()
+        val = r[0] if r and r[0] is not None else None
+    if stat in ("double_double", "triple_double"):
+        label = stat.replace("_", "-")
+        if val is None:
+            return None
+        return {"value": val, "text": f"{'Had' if val else 'No'} {label}"}
+    if val is None:
+        val = history.player_game_value(con, p.get("player_name"), p.get("player_id"), stat, p.get("game_day"))
+    if val is None:
+        return None
+    line = prop_line(con, p)
+    need = "" if line is None else (f" · needed under {_num(line)}" if no else f" · needed {_num(line)}+")
+    return {"value": val, "line": line, "text": f"Had {_num(val)} {_SHORT.get(stat, stat)}{need}"}
+
+
 def view(con: sqlite3.Connection, data_dir: Path, games: list[dict] | None = None) -> dict:
     """Everything the Bets tab shows, in one payload."""
     acct = _account(con)
@@ -116,6 +174,13 @@ def view(con: sqlite3.Connection, data_dir: Path, games: list[dict] | None = Non
         positions = _rows(con, "SELECT * FROM paper_positions WHERE account_id=? ORDER BY COALESCE(closed_ms, opened_ms) DESC", (aid,))
     open_ = [_decorate(p, by_key) for p in positions if (p.get("status") or "open") == "open"]
     done = [_decorate(p, by_key) for p in positions if (p.get("status") or "open") != "open"]
+
+    for p in done[:100]:
+        try:
+            p["outcome"] = outcome(con, p)
+        except Exception:  # a missing table or odd row must not break the Bets tab
+            log.exception("settled outcome for %s failed", p.get("ticker"))
+            p["outcome"] = None
 
     for p in open_:
         mark = p.get("mark_price")
@@ -132,6 +197,31 @@ def view(con: sqlite3.Connection, data_dir: Path, games: list[dict] | None = Non
         equity = [[r[0], round(r[1], 2)] for r in pts[::step]]
         if pts and (not equity or equity[-1][0] != pts[-1][0]):
             equity.append([pts[-1][0], round(pts[-1][1], 2)])
+
+    # For the stat pop-ups: cash and bets-if-sold-now over time (the last day at
+    # 5-minute steps, all time at up to ~300 points), every settled bet, every fee.
+    series: dict[str, list] = {"day": [], "all": []}
+    if _cols(con, "paper_equity"):
+        rows = con.execute("SELECT ts_ms, cash, positions_value FROM paper_equity WHERE account_id=? ORDER BY ts_ms",
+                           (aid,)).fetchall()
+        cut = (rows[-1][0] - 86400_000) if rows else 0
+        last = None
+        for r in rows:
+            if r[0] >= cut and (last is None or r[0] - last >= 300_000):
+                series["day"].append([r[0], round(r[1], 2), round(r[2], 2)])
+                last = r[0]
+        step = max(1, len(rows) // 300)
+        series["all"] = [[r[0], round(r[1], 2), round(r[2], 2)] for r in rows[::step]]
+        if rows:
+            tail = [rows[-1][0], round(rows[-1][1], 2), round(rows[-1][2], 2)]
+            for k in series:
+                if not series[k] or series[k][-1][0] != tail[0]:
+                    series[k].append(tail)
+    closed = [[p.get("closed_ms") or p.get("opened_ms") or 0, 1 if _won(p) else -1 if _lost(p) else 0,
+               round(p.get("pnl") or 0, 4), round((p.get("avg_price") or 0) * (p.get("count") or 0), 4)]
+              for p in done]
+    closed.sort()
+    fee_events = sorted([p.get("opened_ms") or 0, round(p.get("fees") or 0, 4)] for p in positions if p.get("fees"))
 
     trades: list[dict] = []
     if _cols(con, "paper_trades"):
@@ -197,7 +287,7 @@ def view(con: sqlite3.Connection, data_dir: Path, games: list[dict] | None = Non
             "roi": round(sum(p.get("pnl") or 0 for p in done) / staked, 4) if staked else None,
             "by_strategy": _by_strategy(done),
         },
-        "equity": equity, "open": open_, "orders": orders, "settled": done[:100], "trades": trades, "log": log,
+        "equity": equity, "series": series, "closed": closed, "fee_events": fee_events, "open": open_, "orders": orders, "settled": done[:100], "trades": trades, "log": log,
         "control": control,
     }
 
@@ -261,3 +351,28 @@ def write_control(data_dir: Path, action: str, account_id: int | None, start_cas
     tmp.write_text(json.dumps(body))
     os.replace(tmp, path)
     return body
+
+
+def read_commands(data_dir: Path) -> list[dict]:
+    try:
+        body = json.loads((Path(data_dir) / COMMANDS_FILE).read_text())
+        return [c for c in body.get("commands", []) if isinstance(c, dict)]
+    except (OSError, ValueError, AttributeError):
+        return []
+
+
+def write_command(data_dir: Path, action: str, order_id) -> dict:
+    """Queue "take" (buy now at Kalshi's ask) or "veto" (cancel, never bet this
+    market again) for one waiting order. The engine runs it on its next cycle
+    and ignores commands for orders that are no longer waiting."""
+    if action not in ("take", "veto"):
+        raise ValueError("unknown action")
+    oid = int(order_id)
+    now = data.now_ms()
+    cmd = {"id": f"{now}-{oid}-{action}", "order_id": oid, "action": action, "ms": now}
+    cmds = [c for c in read_commands(data_dir) if now - int(c.get("ms") or 0) < 86400_000][-49:] + [cmd]
+    path = Path(data_dir) / COMMANDS_FILE
+    tmp = path.with_suffix(".tmp2")
+    tmp.write_text(json.dumps({"commands": cmds}))
+    os.replace(tmp, path)
+    return cmd

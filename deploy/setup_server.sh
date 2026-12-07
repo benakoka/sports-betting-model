@@ -48,7 +48,7 @@ tmp=$(mktemp -d)
 tar -xzf "$TARBALL" -C "$tmp"
 # Which files does this deploy change? (The nightly archive runs as its own
 # short-lived process, so changing it doesn't need the logger restarted.) Byte compare (git archive resets mtimes).
-# A dashboard-only change must not restart the logger: every restart drops a
+# A dashboard-only (or paper-trader-only) change must not restart the logger: every restart drops a
 # few seconds of order book stream, which can't be fetched again later.
 command -v rsync >/dev/null || apt-get install -y -q rsync
 diff_ok=1
@@ -58,8 +58,11 @@ if [ "$diff_ok" = 0 ] || [ ! -d "$APP/src" ] || [ "${SBM_RESTART:-}" = all ]; th
   RESTART="sbm-logger sbm-news sbm-live sbm-dashboard sbm-paper"
 elif [ -z "$changed" ]; then
   RESTART=""
-elif [ "$(printf '%s\n' "$changed" | grep -Evc '^(src/sbm/dashboard/|src/sbm/archive\.py$|deploy/sbm-archive\.|tests/|docs/|[^/]*\.md$|\.env\.example$)' || true)" = 0 ]; then
+elif [ "$(printf '%s\n' "$changed" | grep -Evc '^(src/sbm/dashboard/|src/sbm/archive\.py$|deploy/sbm-archive\.|deploy/setup_(server|autoupdate)\.sh$|tests/|docs/|[^/]*\.md$|\.env\.example$)' || true)" = 0 ]; then
   RESTART="sbm-dashboard"
+# The paper trader's own code (src/sbm/paper/) is only run by sbm-paper and the dashboard.
+elif [ "$(printf '%s\n' "$changed" | grep -Evc '^(src/sbm/paper/|src/sbm/dashboard/|src/sbm/archive\.py$|deploy/sbm-archive\.|deploy/setup_(server|autoupdate)\.sh$|tests/|docs/|[^/]*\.md$|\.env\.example$)' || true)" = 0 ]; then
+  RESTART="sbm-dashboard sbm-paper"
 else
   RESTART="sbm-logger sbm-news sbm-live sbm-dashboard sbm-paper"
 fi

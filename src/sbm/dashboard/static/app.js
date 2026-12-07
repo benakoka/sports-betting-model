@@ -3,7 +3,8 @@
 "use strict";
 {
 const S = { tab: "today", d: null, at: 0, err: null, stat: "all", q: "", openGame: null, sheet: null,
-            day: null, gtab: "plays", detail: null, allPlays: false, allSettled: false, allLog: false, confirmReset: false, hist: {},
+            day: null, gtab: "plays", detail: null, allPlays: false, allSettled: false, allLog: false, confirmReset: false, hist: {}, pop: null, popRange: "week", hiddenAt: 0,
+            closed: (() => { try { return JSON.parse(get("closedSecs") || "{}") || {}; } catch { return {}; } })(),
             seenNews: Number(get("seenNews") || 0) };
 function get(k) { try { return localStorage.getItem(k); } catch { return null; } }
 function put(k, v) { try { localStorage.setItem(k, v); } catch {} }
@@ -160,7 +161,7 @@ function viewToday(d) {
   const sp = (d.spots || []).filter((x) => x.status !== "gap").slice(0, 5).concat((d.spots || []).filter((x) => x.status === "gap").slice(0, 2));
   if (sp.length) h += `<h2>Best spots right now</h2><div class="small mut" style="margin:-4px 2px 10px">Edge is the bot's own estimate after fees.</div>` + sp.map((x) => {
     const pic = x.kind === "prop" ? photo({ photo: x.photo, initials: x.initials, team: x.team }, 44) : logo(x.team, 44);
-    const cls = x.status === "gap" || x.status === "injury" ? "skip" : x.status === "bet" || x.status === "held" ? "done" : "";
+    const cls = x.status === "gap" || x.status === "injury" || x.status === "veto" ? "skip" : x.status === "bet" || x.status === "held" ? "done" : "";
     const info = x.kind === "prop" && x.projection != null ? `Projects ${Number(x.projection).toFixed(1)} · ` : "";
     return `<button class="pick ${cls}" data-game="${esc(x.game_key)}">${pic}<div class="what"><div class="t">${esc(x.title)}</div>
       <div class="d">${info}Model ${pc(x.p)} · Kalshi ${pc(x.mid)}</div><div class="d why">${esc(x.reason)}</div></div>
@@ -220,10 +221,11 @@ function money(bet, win, betLabel = "Bet") {
   return `<div class="money"><div><small>${betLabel}</small><b class="num">${usd(bet)}</b></div><i>→</i><div><small>If it hits</small><b class="num">${usd(bet + win)}</b></div><div class="profit"><small>Profit</small><b class="num up">+${usd(win)}</b></div></div>`;
 }
 function orderCard(o) {
-  return `<div class="bet">${betPic(o, 40)}<div class="what">
+  const pend = o.pending === "take" ? " · betting now…" : o.pending === "veto" ? " · vetoing…" : "";
+  return `<button class="bet" data-order="${esc(o.id)}">${betPic(o, 40)}<div class="what">
       <div class="t">${esc(betTitle(o))}</div>
       ${money(o.reserved, Math.max(0, o.left - o.reserved), "Will bet")}
-      <div class="d sm">Waiting for ${cents(o.price)} or better${o.filled ? ` · ${o.filled} filled` : ""}${o.expires_ms ? ` · gives up ${esc(time(o.expires_ms))}` : ""}</div></div></div>`;
+      <div class="d sm">Waiting for ${cents(o.price)} or better${o.filled ? ` · ${o.filled} filled` : ""}${o.expires_ms ? ` · gives up ${esc(time(o.expires_ms))}` : ""}${pend}</div></div><i class="chev">›</i></button>`;
 }
 // Game minutes played so far (12-minute quarters, 5-minute overtimes).
 function minsPlayed(g) {
@@ -284,6 +286,7 @@ function doneBet(b) {
   const sv = b.settle_value, won = sv != null ? sv >= 1 : (b.pnl || 0) > 0, lost = sv != null ? sv <= 0 : (b.pnl || 0) < 0;
   const tag = b.status === "closed" ? `<span class="st">Sold</span>` : won ? `<span class="st good">Won</span>` : lost ? `<span class="st bad">Lost</span>` : sv != null ? `<span class="st">Paid ${cents(sv)}</span>` : `<span class="st">Push</span>`;
   return `<div class="bet">${betPic(b, 40)}<div class="what"><div class="t">${esc(betTitle(b))} ${tag}</div>
+      ${b.outcome ? `<div class="d had">${esc(b.outcome.text)}</div>` : ""}
       <div class="d">Bet ${usd(betCost(b))}${b.closed_ms ? ` · ${ago(b.closed_ms)}` : ""}</div></div>
     <div class="amt"><b class="num ${tone(b.pnl)}">${susd(b.pnl)}</b></div></div>`;
 }
@@ -324,15 +327,15 @@ function viewBets(d) {
   if (a.activity) h += `<div class="box now"><div class="row"><b>Right now</b><span class="mut small">${ago(a.updated_ms)}</span></div><div class="act">${esc(a.activity)}</div></div>`;
   const wl = st.wins + st.losses;
   h += `<div class="stats">
-    <div><b class="num">${usd(a.cash)}</b><span>Cash</span></div>
-    <div><b class="num">${usd(a.open_value)}</b><span>Bets, if sold now</span></div>
-    <div><b class="num">${wl ? `${st.wins}–${st.losses}` : "–"}</b><span>Won–lost</span></div>
-    <div><b class="num">${st.win_rate != null ? Math.round(st.win_rate * 100) + "%" : "–"}</b><span>Win rate</span></div>
-    <div><b class="num ${tone(st.roi)}">${st.roi != null ? (st.roi >= 0 ? "+" : "−") + Math.abs(st.roi * 100).toFixed(1) + "%" : "–"}</b><span>Return (ROI)</span></div>
-    <div><b class="num">${usd(a.fees_paid)}</b><span>Kalshi fees</span></div></div>`;
-  if ((pp.orders || []).length) h += `<h2>Waiting to fill <span class="count">${pp.orders.length}</span></h2>` + pp.orders.map(orderCard).join("");
+    <button data-pop="cash"><b class="num">${usd(a.cash)}</b><span>Cash</span></button>
+    <button data-pop="open"><b class="num">${usd(a.open_value)}</b><span>Bets, if sold now</span></button>
+    <button data-pop="wl"><b class="num">${wl ? `${st.wins}–${st.losses}` : "–"}</b><span>Won–lost</span></button>
+    <button data-pop="rate"><b class="num">${st.win_rate != null ? Math.round(st.win_rate * 100) + "%" : "–"}</b><span>Win rate</span></button>
+    <button data-pop="roi"><b class="num ${tone(st.roi)}">${pct1(st.roi)}</b><span>Return (ROI)</span></button>
+    <button data-pop="fees"><b class="num">${usd(a.fees_paid)}</b><span>Kalshi fees</span></button></div>`;
   const totBet = pp.open.reduce((x, b) => x + betCost(b), 0);
-  h += `<h2>Open bets <span class="count">${pp.open.length}</span></h2>` + (pp.open.length > 1 ? `<div class="small mut" style="margin:-4px 2px 10px">${usd(totBet)} bet in total</div>` : "") + (pp.open.map(openBet).join("") || `<div class="empty">No open bets. The bot bets when the model beats Kalshi's price by enough to cover fees.</div>`);
+  h += sec("open", "Open bets", pp.open.length, (pp.open.length > 1 ? `<div class="small mut" style="margin:-4px 2px 10px">${usd(totBet)} bet in total</div>` : "") + (pp.open.map(openBet).join("") || `<div class="empty">No open bets. The bot bets when the model beats Kalshi's price by enough to cover fees.</div>`));
+  if ((pp.orders || []).length) h += sec("orders", "Waiting to fill", pp.orders.length, `<div class="small mut" style="margin:-4px 2px 10px">Tap one to see the last 5 games, bet it now, or veto it.</div>` + pp.orders.map(orderCard).join(""));
   if (pp.settled.length) {
     // Settled bets grouped by the calendar day of their game. By default only the two
     // most recent game days (normally today and yesterday) show; "Show all" opens the rest.
@@ -353,17 +356,15 @@ function viewBets(d) {
       const [y, m, d] = g.k.split("-").map(Number);
       return new Date(y, m - 1, d).toLocaleDateString([], { weekday: "long", month: "short", day: "numeric" });
     };
-    h += `<h2>Settled <span class="count">${pp.settled.length}</span></h2>`;
-    h += shown.map((g) => {
+    h += sec("settled", "Settled", pp.settled.length, shown.map((g) => {
       const net = g.bets.reduce((x, b) => x + (b.pnl || 0), 0);
       const word = net < -0.004 ? "Net loss" : "Net profit";
       return `<div class="dayhead"><b>${esc(label(g))}</b><div class="small ${tone(net)}">${word}: <span class="num">${net < -0.004 ? "−" : ""}${usd(Math.abs(net))}</span></div></div>` + g.bets.map(doneBet).join("");
-    }).join("");
-    if (S.allSettled || hidden > 0) h += `<div class="toggle"><button id="moreSettled">${S.allSettled ? "Show fewer" : `Show all ${pp.settled.length} (${hidden} older)`}</button></div>`;
+    }).join("") + (S.allSettled || hidden > 0 ? `<div class="toggle"><button id="moreSettled">${S.allSettled ? "Show fewer" : `Show all ${pp.settled.length} (${hidden} older)`}</button></div>` : ""));
   }
-  if (st.by_strategy && st.by_strategy.length) h += `<h2>By strategy</h2><div class="box">${st.by_strategy.map((x) => `<div class="row"><span>${esc(x.label)} <span class="mut small">· ${x.bets} bet${x.bets === 1 ? "" : "s"}, ${x.wins} won</span></span><b class="num ${tone(x.pnl)}">${susd(x.pnl)}</b></div>`).join("")}</div>`;
-  if (pp.log.length) h += `<h2>What the bot is doing</h2><div class="box log">${pp.log.slice(0, S.allLog ? 60 : 8).map((l) => `<div class="lg ${esc(l.level)}"><i></i><div><div>${esc(l.message)}</div><div class="mut small">${ago(l.ts_ms)}</div></div></div>`).join("")}
-    ${pp.log.length > 8 ? `<div class="toggle"><button id="moreLog">${S.allLog ? "Show less" : "Show more"}</button></div>` : ""}</div>`;
+  if (st.by_strategy && st.by_strategy.length) h += sec("strategy", "By strategy", null, `<div class="box">${st.by_strategy.map((x) => `<div class="row"><span>${esc(x.label)} <span class="mut small">· ${x.bets} bet${x.bets === 1 ? "" : "s"}, ${x.wins} won</span></span><b class="num ${tone(x.pnl)}">${susd(x.pnl)}</b></div>`).join("")}</div>`);
+  if (pp.log.length) h += sec("log", "What the bot is doing", null, `<div class="box log">${pp.log.slice(0, S.allLog ? 60 : 8).map((l) => `<div class="lg ${esc(l.level)}"><i></i><div><div>${esc(l.message)}</div><div class="mut small">${ago(l.ts_ms)}</div></div></div>`).join("")}
+    ${pp.log.length > 8 ? `<div class="toggle"><button id="moreLog">${S.allLog ? "Show less" : "Show more"}</button></div>` : ""}</div>`);
   const SL = { game_model: "Game winner model", prop_model: "Player prop model", inprop_model: "In-game prop model" };
   const nice = (v) => typeof v === "number" && v < 1 && v > 0 ? Math.round(v * 1000) / 10 + "%" : Array.isArray(v) ? v.map((x) => SL[x] || x).join(", ") : typeof v === "object" && v ? JSON.stringify(v) : String(v);
   // Plain-English names for the engine's settings; anything new falls back to its key.
@@ -371,11 +372,172 @@ function viewBets(d) {
     max_open_frac: "Most in play at once", daily_loss_limit: "Stop for the day after losing", daily_loss_pct: "Stop for the day after losing",
     min_edge: "Smallest edge it bets", max_edge: "A gap above this skips the player's whole line (likely bad data)", min_price: "Cheapest price it buys",
     max_price: "Priciest price it buys", shrink: "Weight on prop model vs Kalshi", shrink_game: "Weight on game-winner model vs Kalshi", team_gap_alarm: "Skip a team's props when this share are far off", team_gap_level: "\"Far off\" means a gap of at least", team_gap_min_markets: "…once a team has this many props priced", strategies: "Bets on", bet_window: "When it bets",
-    order_types: "How orders fill", fees: "Fees" };
+    order_types: "How orders fill", fees: "Fees", manual_orders: "From the app" };
   const rules = a.settings && typeof a.settings === "object" ? Object.entries(a.settings).map(([k, v]) => `<div class="row small"><span class="mut">${esc(RL[k] || k.replace(/_pct$/, "").replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()))}</span><span style="text-align:right">${esc(/price/.test(k) && typeof v === "number" ? cents(v) : nice(v))}</span></div>`).join("") : "";
-  h += `<h2>Account</h2><div class="box">${rules}<div class="row small"><span class="mut">Started with</span><span>${usd(a.start_cash)}</span></div>
-    <div class="row" style="margin-top:14px"><span class="small mut">Start over with a fresh $100. History is kept.</span><button class="btn sm danger" id="resetBtn" ${pend ? "disabled" : ""}>${S.confirmReset ? "Tap again to reset" : "Reset"}</button></div></div>`;
+  h += sec("account", "Account", null, `<div class="box">${rules}<div class="row small"><span class="mut">Started with</span><span>${usd(a.start_cash)}</span></div>
+    <div class="row" style="margin-top:14px"><span class="small mut">Start over with a fresh $100. History is kept.</span><button class="btn sm danger" id="resetBtn" ${pend ? "disabled" : ""}>${S.confirmReset ? "Tap again to reset" : "Reset"}</button></div></div>`);
   return h;
+}
+// A Bets-tab section whose title folds it away (remembered on this phone).
+function sec(id, title, count, body) {
+  const shut = !!S.closed[id];
+  return `<h2 class="fold ${shut ? "shut" : ""}" data-sec="${id}"><span>${esc(title)}</span>${count != null ? `<span class="count">${count}</span>` : ""}<i class="caret" aria-hidden="true"></i></h2>${shut ? "" : `<div class="secbody">${body}</div>`}`;
+}
+const pct1 = (v) => (v == null ? "–" : (v >= 0 ? "+" : "−") + Math.abs(v * 100).toFixed(1) + "%");
+
+// ---------- pop-ups (stat charts, waiting orders) ----------
+const RANGES = [["today", "Today"], ["week", "Week"], ["month", "Month"], ["all", "All"]];
+function rangeStart(r) {
+  const d = new Date(); d.setHours(0, 0, 0, 0);
+  if (r === "today") return d.getTime();
+  if (r === "week") return d.getTime() - 6 * 86400000;
+  if (r === "month") return d.getTime() - 29 * 86400000;
+  return 0;
+}
+// A line chart: series = [{pts: [[t, v]], color}], with an optional dashed reference line.
+function lineChart(series, { ref = null, fmt = (v) => v, t0 = null } = {}) {
+  const all = series.flatMap((s) => s.pts);
+  if (all.length < 2) return `<div class="empty small">Not enough data in this range yet.</div>`;
+  const W = 340, H = 150, xs = all.map((p) => p[0]), ys = all.map((p) => p[1]).concat(ref != null ? [ref] : []);
+  const x0 = t0 != null ? Math.min(t0, ...xs) : Math.min(...xs), x1 = Math.max(...xs, x0 + 1);
+  const lo = Math.min(...ys), hi = Math.max(...ys), pad = (hi - lo) * .12 || Math.abs(hi) * .1 || 1;
+  const X = (x) => (x - x0) / (x1 - x0) * W, Y = (y) => 8 + (hi + pad - y) / (hi - lo + 2 * pad) * (H - 16);
+  const paths = series.map((s) => {
+    const d = s.pts.map((p, i) => `${i ? "L" : "M"}${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join("");
+    return `${series.length === 1 ? `<path d="${d} L${X(s.pts[s.pts.length - 1][0]).toFixed(1)},${H} L${X(s.pts[0][0]).toFixed(1)},${H}Z" fill="${s.color}" opacity=".12"/>` : ""}
+      <path d="${d}" fill="none" stroke="${s.color}" stroke-width="2.2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>`;
+  }).join("");
+  const refl = ref != null ? `<line x1="0" x2="${W}" y1="${Y(ref)}" y2="${Y(ref)}" stroke="var(--mut)" stroke-dasharray="3 4" stroke-width="1" vector-effect="non-scaling-stroke" opacity=".7"/>` : "";
+  const span = x1 - x0, lab = (t) => span < 2 * 86400000 ? time(t) : new Date(t).toLocaleDateString([], { month: "short", day: "numeric" });
+  return `<svg class="eq popchart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${refl}${paths}</svg>
+    <div class="row small mut" style="margin-top:4px"><span>${esc(lab(x0))}</span><span>high ${esc(fmt(hi))} · low ${esc(fmt(lo))}</span><span>${esc(lab(x1))}</span></div>`;
+}
+// Wins (green) and losses (red) side by side for each day.
+function dayBars(closed) {
+  const days = [];
+  for (const c of closed) {
+    if (!c[1]) continue;
+    const k = dkey(c[0]); let d = days.find((x) => x.k === k);
+    if (!d) { d = { k, w: 0, l: 0 }; days.push(d); }
+    if (c[1] > 0) d.w += 1; else d.l += 1;
+  }
+  if (!days.length) return `<div class="empty small">No settled bets in this range.</div>`;
+  const show = days.slice(-14), top = Math.max(1, ...show.map((d) => Math.max(d.w, d.l))), H = 110;
+  return `<div class="wlbars">${show.map((d) => { const [, m, dd] = d.k.split("-").map(Number);
+    return `<div class="wlday"><div class="wlcols" style="height:${H}px"><i class="good" style="height:${d.w / top * H}px"></i><i class="bad" style="height:${d.l / top * H}px"></i></div>
+      <b class="num">${d.w}–${d.l}</b><span>${m}/${dd}</span></div>`; }).join("")}</div>`;
+}
+function statPop(kind, pp) {
+  const r = S.popRange, from = rangeStart(r), a = pp.account, now = Date.now();
+  const inR = (t) => t >= from;
+  const closed = (pp.closed || []).filter((c) => inR(c[0]));
+  const eqs = (r === "today" ? pp.series.day : pp.series.all).filter((p) => inR(p[0]));
+  const cum = (rows, f) => { let acc = 0; return rows.map((c) => { acc = f(acc, c); return [c[0], acc]; }); };
+  let title, big, sub = "", chart;
+  const wins = closed.filter((c) => c[1] > 0).length, losses = closed.filter((c) => c[1] < 0).length;
+  const staked = closed.reduce((x, c) => x + c[3], 0), pnl = closed.reduce((x, c) => x + c[2], 0);
+  if (kind === "cash" || kind === "open") {
+    const i = kind === "cash" ? 1 : 2;
+    title = kind === "cash" ? "Cash" : "Bets, if sold now";
+    big = usd(kind === "cash" ? a.cash : a.open_value);
+    sub = kind === "cash" ? "Money not tied up in bets. Waiting bids hold some of it." : "What the open bets would sell for right now (at the best bid).";
+    chart = lineChart([{ pts: eqs.map((p) => [p[0], p[i]]), color: "var(--good)" }], { fmt: usd, t0: r === "all" ? null : from });
+  } else if (kind === "wl") {
+    title = "Won–lost"; big = `${wins}–${losses}`;
+    sub = `${closed.length} bet${closed.length === 1 ? "" : "s"} settled in this range, by game day. Green is wins, red is losses.`;
+    chart = dayBars(closed);
+  } else if (kind === "rate") {
+    title = "Win rate"; big = wins + losses ? Math.round(wins / (wins + losses) * 100) + "%" : "–";
+    sub = "Share of settled bets that won, as it built up over this range. The dashed line is 50%.";
+    let w = 0, n = 0; const pts = [];
+    for (const c of closed) { if (c[1] === 0) continue; n += 1; w += c[1] > 0; pts.push([c[0], w / n * 100]); }
+    chart = lineChart([{ pts, color: "var(--good)" }], { ref: 50, fmt: (v) => Math.round(v) + "%" });
+  } else if (kind === "roi") {
+    title = "Return (ROI)"; big = staked ? pct1(pnl / staked) : "–";
+    sub = `Profit ÷ money bet on settled bets: ${susd(pnl)} on ${usd(staked)} in this range. Dashed line is break-even.`;
+    let p = 0, st = 0; const pts = [];
+    for (const c of closed) { p += c[2]; st += c[3]; if (st > 0) pts.push([c[0], p / st * 100]); }
+    chart = lineChart([{ pts, color: pnl >= 0 ? "var(--good)" : "var(--bad)" }], { ref: 0, fmt: (v) => (v >= 0 ? "+" : "−") + Math.abs(v).toFixed(1) + "%" });
+  } else {
+    const fe = (pp.fee_events || []).filter((f) => inR(f[0])), tot = fe.reduce((x, f) => x + f[1], 0);
+    title = "Kalshi fees"; big = usd(r === "all" ? a.fees_paid : tot);
+    sub = "Fees Kalshi would have charged on the bot's buys, added up over this range. Props have no fee on resting bids.";
+    chart = lineChart([{ pts: [[from || (fe[0] || [now])[0], 0], ...cum(fe, (x, f) => x + f[1])], color: "var(--warn)" }], { fmt: usd, t0: r === "all" ? null : from });
+  }
+  return `<div class="pophead"><div><div class="d">${esc(title)}</div><div class="popbig num">${esc(big)}</div></div><button class="x" data-popclose aria-label="Close">×</button></div>
+    <div class="seg">${RANGES.map(([k, l]) => `<button data-range="${k}" class="${k === r ? "on" : ""}">${l}</button>`).join("")}</div>
+    ${chart}<p class="small mut" style="margin:10px 0 0">${esc(sub)}</p>`;
+}
+// The last 5 games as bars against the line, coloured by whether each would have won for this bet's side.
+function lastFive(o) {
+  const h = o.hist || {}, gs = h.games || [], no = (o.side || "yes") === "no", line = h.line;
+  if (!gs.length) return `<div class="empty small">No recent games on file for this one yet.</div>`;
+  const game = h.kind === "game", dbl = /double/.test(h.stat || "");
+  const need = game ? 0 : dbl ? (h.stat === "triple_double" ? 3 : 2) : line;
+  const hit = (v) => game ? v > 0 : need == null ? null : v >= need;
+  const vals = gs.map((g) => g.value), top = Math.max(...vals, need || 0, 1), bot = Math.min(0, ...vals);
+  const H = 120, sc = (v) => (v - bot) / (top - bot || 1) * H;
+  const bars = gs.map((g) => {
+    const won = hit(g.value), good = won == null ? null : no ? !won : won;
+    const hgt = Math.max(4, Math.abs(sc(g.value) - sc(0)));
+    const [, m, dd] = g.date.split("-").map(Number);
+    return `<div class="l5b"><div class="l5col"><i class="${good == null ? "" : good ? "good" : "bad"}${g.value < 0 ? " neg" : ""}" style="height:${hgt}px;bottom:${g.value < 0 ? sc(g.value) : sc(0)}px"></i></div>
+      <b class="num">${game ? (g.value > 0 ? "W " : "L ") + Math.abs(g.value) : Math.round(g.value * 10) / 10}</b><span>${esc(g.opp || "")}</span><span>${m}/${dd}</span></div>`;
+  }).join("");
+  const refY = need != null ? sc(game ? 0 : need) : null;
+  const avg = vals.reduce((x, v) => x + v, 0) / vals.length;
+  const lineTxt = game ? "" : dbl ? "" : `${no ? "Under " : ""}${line}${no ? "" : "+"}`;
+  return `<div class="l5"><div class="l5bars">${refY != null && !game ? `<em class="l5ref" style="top:${H - refY}px"><span>${esc(String(line))}</span></em>` : ""}${game ? `<em class="l5ref zero" style="top:${H - sc(0)}px"></em>` : ""}${bars}</div>
+    <div class="small mut" style="text-align:center;margin-top:8px"><b class="num" style="color:var(--ink)">${game ? (avg >= 0 ? "+" : "−") + Math.abs(avg).toFixed(1) : (Math.round(avg * 10) / 10)}</b> ${game ? "avg margin" : "avg"} last ${gs.length}${lineTxt ? ` · bet needs ${esc(lineTxt)} ${esc(h.label || "")}` : ""}${game ? ` · bet needs ${no ? "a loss" : "a win"}` : ""}</div></div>`;
+}
+function orderPop(o, pp) {
+  const can = pp.account.settings && pp.account.settings.manual_orders;
+  const left = o.left || 0, cost = o.cost_now, ask = o.ask_now;
+  const busy = o.pending ? `<div class="alert">${o.pending === "take" ? "Betting it now…" : "Vetoing…"} The bot does this on its next check (within about 20 seconds).</div>` : "";
+  const take = ask != null && cost != null
+    ? `<button class="btn go" data-cmd="take" ${o.pending ? "disabled" : ""}>Bet now · ${left} at ${cents(ask)} = ${usd(cost)}</button>`
+    : `<button class="btn" disabled>Nobody is selling this on Kalshi right now</button>`;
+  return `<div class="pophead"><div style="display:flex;gap:12px;align-items:center">${betPic(o, 48)}<div><div class="t" style="font-weight:700;font-size:17px">${esc(betTitle(o))}</div>
+      <div class="d small mut">${esc(o.game_label || "")}${o.tip_ms ? ` · ${esc(time(o.tip_ms))}` : ""}</div></div></div><button class="x" data-popclose aria-label="Close">×</button></div>
+    <div class="d small mut" style="margin:2px 0 10px">Last ${(o.hist && o.hist.games || []).length || 5} games</div>
+    ${lastFive(o)}
+    <div class="box" style="margin:14px 0 10px"><div class="row small"><span class="mut">Waiting to buy</span><span>${left} at ${cents(o.price)} (${usd(o.reserved)})</span></div>
+      <div class="row small"><span class="mut">Buy now instead</span><span>${ask != null ? `${cents(ask)} each, ${usd(cost)} with Kalshi's fee` : "no offers"}</span></div></div>
+    ${busy}${can ? `<div class="popbtns">${take}
+      <button class="btn danger" data-cmd="veto" ${o.pending ? "disabled" : ""}>${S.confirmVeto ? "Tap again to veto for good" : "Veto"}</button></div>
+      <p class="small mut" style="margin:8px 0 0">Veto cancels this bid, and the bot will never bet this market again.</p>`
+      : `<p class="small mut">Bet now and Veto turn on once the bot's next update is live (tonight, after the games).</p>`}`;
+}
+function openPop(kind, key) {
+  if (!S.pop && !S.sheet) { try { history.pushState({ pop: 1 }, ""); } catch {} }
+  S.pop = { kind, key }; S.confirmVeto = false; renderPop();
+}
+function closePop(viaHistory) {
+  S.pop = null; S.confirmVeto = false; renderPop();
+  if (!viaHistory && history.state && history.state.pop) { try { history.back(); } catch {} }
+}
+window.addEventListener("popstate", () => { if (S.pop) closePop(true); });
+function renderPop() {
+  let el = document.getElementById("pop");
+  if (!S.pop || !S.d || !S.d.paper || !S.d.paper.exists) { if (el) el.remove(); document.body.classList.toggle("noscroll", !!S.sheet); return; }
+  const pp = S.d.paper;
+  let html;
+  if (S.pop.kind === "order") {
+    const o = (pp.orders || []).find((x) => String(x.id) === String(S.pop.key));
+    html = o ? orderPop(o, pp) : `<div class="pophead"><div class="t">This bid is no longer waiting</div><button class="x" data-popclose aria-label="Close">×</button></div><p class="mut small">It filled, was bet, vetoed, or pulled. Check Open bets and the bot's log.</p>`;
+  } else html = statPop(S.pop.kind, pp);
+  if (!el) { el = document.createElement("div"); el.id = "pop"; el.className = "pop"; document.body.appendChild(el); }
+  el.innerHTML = `<div class="popcard" role="dialog" aria-modal="true">${html}</div>`;
+  document.body.classList.add("noscroll");
+}
+async function orderCmd(action, id) {
+  try {
+    const r = await fetch("/api/paper", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action, order_id: id }) });
+    if (r.status === 401) { location.replace("/"); return; }
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const o = S.d && S.d.paper && (S.d.paper.orders || []).find((x) => String(x.id) === String(id)); if (o) o.pending = action;
+  } catch (e) { S.err = "couldn't send: " + (e.message || e); }
+  S.confirmVeto = false; renderPop(); render(); setTimeout(load, 1500);
 }
 async function paperAction(action) {
   try {
@@ -618,6 +780,7 @@ function render() {
   const unseen = d.news.filter((n) => (n.detected_ms || n.ts_ms || 0) > S.seenNews).length, b = document.getElementById("newsBadge");
   b.hidden = !unseen; b.textContent = unseen > 9 ? "9+" : unseen;
   if (S.sheet) renderSheet();
+  if (S.pop) renderPop();
 }
 
 let timer = null, inflight = null, fails = 0;
@@ -657,15 +820,33 @@ function goTab(t) {
 document.querySelectorAll("nav button").forEach((b) => b.onclick = () => goTab(b.dataset.t));
 document.getElementById("sysBtn").onclick = () => S.d && openSheet("system");
 document.addEventListener("click", (e) => {
+  const pop = document.getElementById("pop");
+  if (pop && e.target.closest("#pop")) {
+    if (e.target === pop || e.target.closest("[data-popclose]")) { closePop(false); return; }
+    const rg = e.target.closest("[data-range]"); if (rg) { S.popRange = rg.dataset.range; renderPop(); return; }
+    const cm = e.target.closest("[data-cmd]");
+    if (cm && !cm.disabled && S.pop && S.pop.kind === "order") {
+      if (cm.dataset.cmd === "veto" && !S.confirmVeto) { S.confirmVeto = true; renderPop(); setTimeout(() => { if (S.confirmVeto) { S.confirmVeto = false; renderPop(); } }, 4000); return; }
+      cm.disabled = true; orderCmd(cm.dataset.cmd, S.pop.key);
+    }
+    return;
+  }
+  const fs = e.target.closest("[data-sec]"); if (fs) { const k = fs.dataset.sec; if (S.closed[k]) delete S.closed[k]; else S.closed[k] = 1; put("closedSecs", JSON.stringify(S.closed)); render(); return; }
+  const sp = e.target.closest("[data-pop]"); if (sp) { openPop(sp.dataset.pop); return; }
+  const od = e.target.closest("[data-order]"); if (od) { openPop("order", od.dataset.order); return; }
   const tb = e.target.closest("[data-tab]"); if (tb) { goTab(tb.dataset.tab); return; }
   const st = e.target.closest("[data-stat]"); if (st) { S.stat = st.dataset.stat; render(); return; }
   const dy = e.target.closest("[data-day]"); if (dy) { if (dy.dataset.day) { S.day = dy.dataset.day; render(); } return; }
   const gt = e.target.closest("[data-gtab]"); if (gt) { S.gtab = gt.dataset.gtab; renderSheet(); return; }
   const g = e.target.closest("[data-game]"); if (g) { const inSheet = !!e.target.closest("#sheet"); openSheet("game", g.dataset.game); if (inSheet) document.getElementById("sheet").scrollTop = 0; }
 });
-document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) { S.hiddenAt = Date.now(); return; }
+  if (S.hiddenAt && Date.now() - S.hiddenAt > 5 * 60000 && S.tab !== "today") { if (S.pop) closePop(false); goTab("today"); }
+  load();
+});
 window.addEventListener("pageshow", (e) => { if (e.persisted) load(); });
-const saved = get("tab"); if (saved && VIEWS[saved]) S.tab = saved;
+// The app always opens on Tonight, and goes back there after 5+ minutes away.
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
 // Keep content clear of the fixed top bars, whatever their height on this phone.
 function fitBars() {
