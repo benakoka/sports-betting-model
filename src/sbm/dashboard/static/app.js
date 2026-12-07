@@ -290,6 +290,37 @@ function doneBet(b) {
       <div class="d">Bet ${usd(betCost(b))}${b.closed_ms ? ` · ${ago(b.closed_ms)}` : ""}</div></div>
     <div class="amt"><b class="num ${tone(b.pnl)}">${susd(b.pnl)}</b></div></div>`;
 }
+// Press and drag on a chart to read the value under your finger (like a stock app).
+// Each chart registers its series; the overlay is drawn on top of the SVG.
+const CHARTS = [];
+function scrubWrap(svg, series, opts) {
+  const i = CHARTS.push({ series, ...opts }) - 1;
+  return `<div class="scrub" data-scrub="${i}">${svg}<i class="sc-line" hidden></i><i class="sc-dot" hidden></i><div class="sc-tip" hidden></div></div>`;
+}
+function scrubAt(el, clientX) {
+  const c = CHARTS[+el.dataset.scrub]; if (!c) return;
+  const r = el.querySelector("svg").getBoundingClientRect();
+  const f = Math.max(0, Math.min(1, (clientX - r.left) / r.width)), t = c.x0 + f * (c.x1 - c.x0);
+  const near = (pts) => { let b = pts[0]; for (const p of pts) if (Math.abs(p[0] - t) < Math.abs(b[0] - t)) b = p; return b; };
+  const first = near(c.series[0].pts), x = (first[0] - c.x0) / (c.x1 - c.x0 || 1) * r.width;
+  const y = (c.top + (c.hi - first[1]) / (c.hi - c.lo || 1) * c.span) / c.H * r.height;
+  const line = el.querySelector(".sc-line"), dot = el.querySelector(".sc-dot"), tip = el.querySelector(".sc-tip");
+  line.hidden = dot.hidden = tip.hidden = false;
+  line.style.left = x + "px"; line.style.height = r.height + "px";
+  dot.style.left = x + "px"; dot.style.top = y + "px"; dot.style.background = c.series[0].color;
+  const when = c.x1 - c.x0 < 18 * 3600000 ? time(first[0]) : `${new Date(first[0]).toLocaleDateString([], { month: "short", day: "numeric" })}, ${time(first[0])}`;
+  tip.innerHTML = c.series.map((s) => `<b class="num" style="color:${s.color}">${esc(c.fmt(near(s.pts)[1]))}</b>`).join(" ") + `<span>${esc(when)}</span>`;
+  const w = tip.offsetWidth; tip.style.left = Math.max(0, Math.min(r.width - w, x - w / 2)) + "px";
+}
+function scrubEnd() {
+  if (!S.scrubbing) return;
+  S.scrubbing.querySelectorAll(".sc-line,.sc-dot,.sc-tip").forEach((e) => (e.hidden = true));
+  S.scrubbing = null;
+  if (S.needRender) { S.needRender = false; render(); }
+}
+document.addEventListener("pointerdown", (e) => { const el = e.target.closest(".scrub"); if (!el) return; S.scrubbing = el; scrubAt(el, e.clientX); });
+document.addEventListener("pointermove", (e) => { if (S.scrubbing) scrubAt(S.scrubbing, e.clientX); });
+["pointerup", "pointercancel"].forEach((ev) => document.addEventListener(ev, scrubEnd));
 function equityChart(pts, start) {
   if (!pts || pts.length < 2 || pts.every((p) => Math.abs(p[1] - start) < 0.005)) return `<div class="small mut" style="margin:10px 0 2px">The chart fills in once the bot starts betting.</div>`;
   const W = 340, H = 120, xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]).concat([start]);
@@ -297,10 +328,11 @@ function equityChart(pts, start) {
   const X = (x) => (x - x0) / (x1 - x0 || 1) * W, Y = (y) => 6 + (hi + pad - y) / (hi - lo + 2 * pad) * (H - 12);
   const d = pts.map((p, i) => `${i ? "L" : "M"}${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join("");
   const up = pts[pts.length - 1][1] >= start, c = up ? "var(--good)" : "var(--bad)";
-  return `<svg class="eq" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-label="Account value over time">
+  return scrubWrap(`<svg class="eq" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-label="Account value over time">
     <line x1="0" x2="${W}" y1="${Y(start)}" y2="${Y(start)}" stroke="var(--mut)" stroke-dasharray="3 4" stroke-width="1" vector-effect="non-scaling-stroke" opacity=".6"/>
     <path d="${d} L${W},${H} L0,${H}Z" fill="${c}" opacity=".12"/>
-    <path d="${d}" fill="none" stroke="${c}" stroke-width="2.2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/></svg>
+    <path d="${d}" fill="none" stroke="${c}" stroke-width="2.2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/></svg>`,
+    [{ pts, color: c }], { x0, x1, lo: lo - pad, hi: hi + pad, top: 6, span: H - 12, H, fmt: usd }) + `
     <div class="row small mut" style="margin-top:4px"><span>${esc(day(x0))}</span><span>dashed line = ${usd(start)} start</span><span>now</span></div>`;
 }
 function paperCard(pp) {  // small summary for the Tonight tab
@@ -409,7 +441,8 @@ function lineChart(series, { ref = null, fmt = (v) => v, t0 = null } = {}) {
   }).join("");
   const refl = ref != null ? `<line x1="0" x2="${W}" y1="${Y(ref)}" y2="${Y(ref)}" stroke="var(--mut)" stroke-dasharray="3 4" stroke-width="1" vector-effect="non-scaling-stroke" opacity=".7"/>` : "";
   const span = x1 - x0, lab = (t) => span < 2 * 86400000 ? time(t) : new Date(t).toLocaleDateString([], { month: "short", day: "numeric" });
-  return `<svg class="eq popchart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${refl}${paths}</svg>
+  return `${scrubWrap(`<svg class="eq popchart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${refl}${paths}</svg>`,
+    series, { x0, x1, lo: lo - pad, hi: hi + pad, top: 8, span: H - 16, H, fmt })}
     <div class="row small mut" style="margin-top:4px"><span>${esc(lab(x0))}</span><span>high ${esc(fmt(hi))} · low ${esc(fmt(lo))}</span><span>${esc(lab(x1))}</span></div>`;
 }
 // Wins (green) and losses (red) side by side for each day.
@@ -518,6 +551,7 @@ function closePop(viaHistory) {
 }
 window.addEventListener("popstate", () => { if (S.pop) closePop(true); });
 function renderPop() {
+  if (S.scrubbing) { S.needRender = true; return; }
   let el = document.getElementById("pop");
   if (!S.pop || !S.d || !S.d.paper || !S.d.paper.exists) { if (el) el.remove(); document.body.classList.toggle("noscroll", !!S.sheet); return; }
   const pp = S.d.paper;
@@ -753,6 +787,8 @@ function renderSheet() {
 const VIEWS = { today: viewToday, games: viewGames, players: viewPlayers, bets: viewBets, news: viewNews };
 const TITLES = { today: "Tonight", games: "Games", players: "Players", bets: "Bets", news: "News" };
 function render() {
+  if (S.scrubbing) { S.needRender = true; return; }  // don't redraw under a finger
+  CHARTS.length = 0;
   document.querySelectorAll("nav button").forEach((b) => b.classList.toggle("on", b.dataset.t === S.tab));
   document.getElementById("ttl").textContent = TITLES[S.tab];
   const view = document.getElementById("view"), d = S.d;
