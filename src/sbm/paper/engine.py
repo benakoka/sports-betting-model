@@ -1,6 +1,7 @@
 """The paper trading engine. One `step(now_ms)` is one cycle:
 
-  1. apply the control file (pause / resume / start a fresh account)
+  1. apply the control file (pause / resume / start a fresh account) and the
+     app's commands on waiting orders (bet now at the ask, or veto)
   2. settle positions whose markets have a result
   3. run the trade tape against resting maker orders; pull stale ones
   4. mark open positions at what they'd sell for now (our side's best bid)
@@ -47,6 +48,8 @@ class EngineConfig:
     window: S.Window = field(default_factory=S.Window)
     maker_expire_before_ms: int = 60_000   # pull resting orders 1 min before tip
     control_path: Path | None = None
+    commands_path: Path | None = None      # app's "Bet now" / "Veto" on waiting orders
+    command_max_age_ms: int = 600_000      # ignore commands older than this (e.g. after downtime)
     equity_every_ms: int = 60_000
     skip_log_every_ms: int = 3600_000      # repeat the same "skipped" note at most hourly
     props_need_lineups: bool = True        # bet props only once nba.com lists both starting fives
@@ -58,6 +61,8 @@ class EngineConfig:
                                 f"{self.window.close_before_ms // 60_000} min before tip-off",
                   "order_types": "taker (fills at once at Kalshi's displayed offers) or maker "
                                  "(rests at the best bid, fills only when the real trade tape reaches it)",
+                  "manual_orders": "Bet now (buy at Kalshi's ask) or Veto (cancel, never bet that market "
+                                   "again) on a waiting order, from the app",
                   "fees": "Kalshi's: taker 0.07*C*P*(1-P); maker 0.0175*C*P*(1-P) on game markets, 0 on props"})
         return json.dumps(d)
 
@@ -79,6 +84,7 @@ class PaperEngine:
         self._skip_seen: dict[tuple, int] = {}
         self._day_start: tuple[str, float] | None = None
         self._depth = 0
+        self._done_cmds: set[str] = set()
 
     @contextmanager
     def _tx(self):
@@ -156,6 +162,81 @@ class PaperEngine:
                 if status == "paused":
                     self._cancel_resting(acct["id"], ts, "paused")
 
+    # ------------------------------------------------------------------ app commands
+    def apply_commands(self, aid: int, ts: int) -> None:
+        """Run "take" / "veto" commands the app queued for waiting orders. Each runs
+        once; a command for an order that is no longer waiting does nothing."""
+        path = self.cfg.commands_path
+        if not path or not path.exists():
+            return
+        try:
+            cmds = json.loads(path.read_text()).get("commands") or []
+        except (OSError, ValueError, AttributeError):
+            return
+        for c in cmds:
+            cid = str(c.get("id") or "")
+            if not cid or cid in self._done_cmds:
+                continue
+            self._done_cmds.add(cid)
+            if ts - int(c.get("ms") or 0) > self.cfg.command_max_age_ms:
+                continue
+            try:
+                o = self.con.execute("SELECT * FROM paper_orders WHERE id=? AND account_id=? AND status='resting'",
+                                     (int(c.get("order_id")), aid)).fetchone()
+            except (TypeError, ValueError):
+                continue
+            if o is None:
+                continue
+            try:
+                if c.get("action") == "veto":
+                    self.veto_order(o, ts)
+                elif c.get("action") == "take":
+                    self.take_order(o, ts)
+            except Exception:  # one bad command must not stop the trader
+                log.exception("app command %s failed", cid)
+
+    def veto_order(self, o: sqlite3.Row, ts: int) -> None:
+        with self._tx():
+            self._close_order(o, ts, "cancelled", "vetoed in the app; the bot won't bet this market again")
+            self.con.execute("INSERT OR IGNORE INTO paper_vetoes (account_id, ticker, ts_ms, order_id) VALUES (?,?,?,?)",
+                             (o["account_id"], o["ticker"], ts, o["id"]))
+
+    def take_order(self, o: sqlite3.Row, ts: int) -> int:
+        """Buy a waiting order's remaining contracts now at Kalshi's real offers (taker
+        fee), up to 2c above the best ask and what cash allows. Returns contracts bought."""
+        aid, side, tk = o["account_id"], o["side"], o["ticker"]
+        left = o["count"] - o["filled"]
+        book = self.md.book(tk)
+        ask = book.best_ask(side) if book else None
+        label = o["title"] or tk
+        if ask is None or left < 1:
+            with self._tx():
+                self._log(aid, ts, "warn", o["strategy"], tk,
+                          f"Couldn't bet {label} now: nobody is offering it on Kalshi. Still waiting at "
+                          f"{o['price'] * 100:.0f}c.")
+            return 0
+        maker_series = F.has_maker_fee(tk)
+        acct = self.con.execute("SELECT cash FROM paper_accounts WHERE id=?", (aid,)).fetchone()
+        mine = left * o["price"] + F.order_fee([(o["price"], left)], maker=True, maker_fee_series=maker_series)
+        free = acct["cash"] - (self._reserved(aid) - mine)
+        unit = ask + 2 * TICK + F.order_fee([(ask, 10)], maker=False, maker_fee_series=maker_series) / 10
+        n = min(left, int(free // unit)) if unit > 0 else 0
+        fill = taker_fill(book, side, n, ask + 2 * TICK) if n >= 1 else None
+        if not fill or fill.count < 1:
+            with self._tx():
+                self._log(aid, ts, "warn", o["strategy"], tk,
+                          f"Couldn't bet {label} now: not enough cash for one contract at {ask * 100:.0f}c.")
+            return 0
+        fee = F.order_fee(fill.levels, maker=False, maker_fee_series=maker_series)
+        with self._tx():
+            self.con.execute("UPDATE paper_orders SET filled=?, status='filled', status_reason=?, updated_ms=?"
+                             " WHERE id=?", (o["filled"] + fill.count,
+                                             "bet now from the app at Kalshi's ask" +
+                                             (f" ({left - fill.count} not bought)" if fill.count < left else ""),
+                                             ts, o["id"]))
+            self._record_fill(o, fill.count, fill.levels, fee, ts, "taker")
+        return fill.count
+
     def _archive(self, acct: sqlite3.Row, ts: int) -> None:
         aid = acct["id"]
         self._cancel_resting(aid, ts, "account reset")
@@ -170,6 +251,7 @@ class PaperEngine:
             self.apply_control(ts)
         acct = self.account()
         aid = acct["id"]
+        self.apply_commands(aid, ts)
         self.settle(aid, ts)
         self._expire_settled_orders(aid, ts)
         self.work_resting(aid, ts)
@@ -344,7 +426,8 @@ class PaperEngine:
         aid = acct["id"]
         busy_tickers = {r[0] for r in self.con.execute(
             "SELECT ticker FROM paper_positions WHERE account_id=? AND status='open'"
-            " UNION SELECT ticker FROM paper_orders WHERE account_id=? AND status='resting'", (aid, aid))}
+            " UNION SELECT ticker FROM paper_orders WHERE account_id=? AND status='resting'"
+            " UNION SELECT ticker FROM paper_vetoes WHERE account_id=?", (aid, aid, aid))}
         taken_groups = set(self._groups_in_use(aid))
         placed = capped = 0
 

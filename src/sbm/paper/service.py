@@ -9,7 +9,9 @@ down.
 Control: the dashboard writes data/paper_control.json
   {"account_id": 1, "status": "paused"|"running", "updated_ms": ...}
   {"reset": true, "start_cash": 100, "updated_ms": ...}
-and the engine applies it on its next cycle.
+and the engine applies it on its next cycle. Bet now / Veto on a waiting order
+go through data/paper_commands.json {"commands": [{"id", "order_id", "action":
+"take"|"veto", "ms"}]} (sbm.dashboard.paper.write_command).
 """
 
 from __future__ import annotations
@@ -139,7 +141,8 @@ def run(settings, *, cycle_s: float = 20.0, duration: float | None = None, refre
     from .strategies import Window
 
     open_h = float(os.environ.get("SBM_PAPER_OPEN_HOURS", "3"))  # how long before tip-off betting starts
-    cfg = EngineConfig(start_cash=start_cash, control_path=control,
+    commands = Path(os.environ.get("SBM_PAPER_COMMANDS", db_path.parent / "paper_commands.json"))
+    cfg = EngineConfig(start_cash=start_cash, control_path=control, commands_path=commands,
                        window=Window(open_before_ms=int(open_h * 3600_000)))
     engine = PaperEngine(con, md, cfg)
     stop = threading.Event()
