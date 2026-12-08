@@ -146,33 +146,121 @@ function newsCard(n) {
     <div class="d">${n.prev_status && String(n.prev_status).toLowerCase() !== String(n.status || "").toLowerCase() ? `Was ${esc(String(n.prev_status).toLowerCase())} · ` : ""}${esc(srcName(n.source))} · ${ago(n.detected_ms || n.ts_ms)}${link}</div></div></div>`;
 }
 
+// ---------- v3 layout pieces ----------
+// Score bar: every game of the day as a small tile, live first. Tap one to open it.
+function scoreBar(games) {
+  const rank = { live: 0, pre: 1, final: 2, off: 3 };
+  const gs = games.slice().sort((a, b) => rank[a.state] - rank[b.state] || a.tip_ms - b.tip_ms);
+  if (!gs.length) return "";
+  return `<div class="sbar">${gs.map((g) => {
+    const live = g.state === "live", pre = g.state === "pre" || g.state === "off";
+    const st = live ? `<span class="clk">${qtr(g)} ${esc(g.clock || "")}</span>` : g.state === "final" ? "Final" : g.state === "off" ? "Postponed" : esc(time(g.tip_ms));
+    const side = (s, k) => {
+      const lost = g.state === "final" && g.score[k] < g.score[k === "home" ? "away" : "home"];
+      return `<div class="sb-t${lost ? " lost" : ""}">${logo(s.team, 22)}<span class="cd">${esc(s.team.code)}</span><b class="num">${pre ? pc(s.chance) : esc(g.score[k] ?? 0)}</b></div>`;
+    };
+    return `<button class="sb is-${g.state}" data-game="${esc(g.key)}"><div class="sb-s">${live ? `<i class="ldot"></i>` : ""}${st}</div>${side(g.away, "away")}${side(g.home, "home")}</button>`;
+  }).join("")}</div>`;
+}
+// Small sparkline of the account value.
+function spark(pts, start) {
+  if (!pts || pts.length < 2) return "";
+  const W = 120, H = 44, ys = pts.map((p) => p[1]).concat([start]), lo = Math.min(...ys), hi = Math.max(...ys), x0 = pts[0][0], x1 = pts[pts.length - 1][0];
+  const X = (x) => (x - x0) / (x1 - x0 || 1) * W, Y = (y) => 3 + (hi - y) / (hi - lo || 1) * (H - 6);
+  const d = pts.map((p, i) => `${i ? "L" : "M"}${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join("");
+  const c = pts[pts.length - 1][1] >= start ? "var(--good)" : "var(--bad)";
+  return `<svg class="spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true"><line x1="0" x2="${W}" y1="${Y(start)}" y2="${Y(start)}" stroke="var(--mut)" stroke-dasharray="2 3" vector-effect="non-scaling-stroke" opacity=".6"/><path d="${d}" fill="none" stroke="${c}" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/></svg>`;
+}
+// Tonight's money block: account value, today's result, a sparkline, and what the bot holds.
+function moneyHero(pp) {
+  if (!pp || !pp.exists) return "";
+  const a = pp.account, today = dkey(Date.now());
+  const doneToday = (pp.settled || []).filter((b) => (b.game_day || dkey(b.closed_ms || 0)) === today);
+  const net = doneToday.reduce((x, b) => x + (b.pnl || 0), 0);
+  const w = doneToday.filter((b) => (b.pnl || 0) > 0).length, l = doneToday.filter((b) => (b.pnl || 0) < 0).length;
+  const paused = a.status === "paused";
+  return `<button class="mhero" data-tab="bets">
+    <div class="mh-top"><span class="eyebrow">Paper account</span><span class="pill ${paused ? "warn" : "good"}"><i></i>${paused ? "Paused" : "Betting"}</span></div>
+    <div class="mh-mid"><div><div class="mh-v num">${usd(a.equity)}</div><div class="mh-c ${tone(a.pnl)}">${Math.abs(a.pnl) < 0.005 ? "Even" : susd(a.pnl)} all time</div></div>${spark(pp.equity, a.start_cash)}</div>
+    <div class="mh-row">
+      <div><b class="num ${tone(net)}">${doneToday.length ? susd(net) : "–"}</b><span>Today</span></div>
+      <div><b class="num">${pp.stats.open}</b><span>Open</span></div>
+      <div><b class="num">${(pp.orders || []).length}</b><span>Waiting</span></div>
+      <div><b class="num">${doneToday.length ? `${w}–${l}` : "–"}</b><span>W–L today</span></div>
+    </div></button>`;
+}
+// A bet as a ticket: colored edge for how it's going, title, one-line status with a thin bar, money on the right.
+function ticket(b) {
+  const bet = betCost(b), win = (b.count || 0) - bet, t = trackInfo(b);
+  const tn = t ? t.tn : "idle";
+  const line = t ? `${t.fin ? "Final" : `<span class="clk sm">${esc(t.when)}</span>`} ${t.txt}` : betWhen(b);
+  const bar = t && t.pct != null ? `<div class="tk-bar"><i style="width:${Math.max(3, Math.min(100, t.pct))}%"></i></div>` : "";
+  const pend = b.pending === "sell" ? `<div class="d sm">Cashing out…</div>` : "";
+  return `<button class="tk ${tn}" data-pos="${esc(b.id)}">${betPic(b, 42)}<div class="tk-m"><div class="t">${esc(betTitle(b))}</div><div class="d">${line}</div>${bar}${pend}</div>
+    <div class="tk-r"><b class="num up">+${usd(win)}</b><small>${usd(bet)} → ${usd(bet + win)}</small>${b.value != null ? `<small>now ${usd(b.value)}</small>` : ""}</div></button>`;
+}
+function waitTicket(o) {
+  const pend = o.pending === "take" ? " · betting now…" : o.pending === "veto" ? " · vetoing…" : "";
+  return `<button class="tk wait" data-order="${esc(o.id)}">${betPic(o, 42)}<div class="tk-m"><div class="t">${esc(betTitle(o))}</div>
+    <div class="d">Bid ${cents(o.price)}${o.filled ? ` · ${o.filled} filled` : ""}${o.expires_ms ? ` · until ${esc(time(o.expires_ms))}` : ""}${pend}</div></div>
+    <div class="tk-r"><b class="num">${usd(o.reserved)}</b><small>pays ${usd(Math.max(o.left, o.reserved))}</small></div></button>`;
+}
+function doneTicket(b) {
+  const sv = b.settle_value, won = sv != null ? sv >= 1 : (b.pnl || 0) > 0, lost = sv != null ? sv <= 0 : (b.pnl || 0) < 0;
+  const tag = b.status === "closed" ? "Sold" : won ? "Won" : lost ? "Lost" : sv != null ? `Paid ${cents(sv)}` : "Push";
+  return `<div class="tk ${b.status === "closed" ? "idle" : won ? "good" : lost ? "bad" : "idle"}">${betPic(b, 42)}<div class="tk-m"><div class="t">${esc(betTitle(b))}</div>
+    <div class="d">${b.outcome ? `<span class="had">${esc(b.outcome.text)}</span> · ` : ""}${tag} · bet ${usd(betCost(b))}</div></div>
+    <div class="tk-r"><b class="num ${tone(b.pnl)}">${susd(b.pnl)}</b></div></div>`;
+}
+// Ring around a player photo showing how close a prop is to hitting.
+function propRing(p) {
+  const f = Math.max(0, Math.min(1, p.current / p.line)), r = 33, c = 2 * Math.PI * r;
+  return `<button class="ring" data-game="${esc(p.game_key)}"><div class="rg-pic"><svg viewBox="0 0 76 76" aria-hidden="true"><circle cx="38" cy="38" r="${r}" class="rg-bg"/><circle cx="38" cy="38" r="${r}" class="rg-fg" stroke-dasharray="${(f * c).toFixed(1)} ${c.toFixed(1)}"/></svg>${photo(p, 56)}</div>
+    <div class="rg-n">${esc((p.player || "").split(" ").slice(-1)[0])}</div><div class="rg-v num">${p.current}<small>/${p.line}</small></div><div class="rg-s">${esc(p.stat_label)} · ${pc(p.chance)}</div></button>`;
+}
+// A game as one compact scoreboard row.
+function gameRow(g) {
+  const live = g.state === "live", pre = g.state === "pre" || g.state === "off", sc = g.score;
+  const st = live ? `<span class="clk">${qtr(g)} ${esc(g.clock || "")}</span>` : g.state === "final" ? `<span class="final">FINAL</span>` : g.state === "off" ? "Postponed" : `<b>${esc(time(g.tip_ms))}</b>`;
+  const side = (s, k) => {
+    const lost = g.state === "final" && sc[k] < sc[k === "home" ? "away" : "home"];
+    const val = pre ? pc(s.chance) : esc(sc[k] ?? 0);
+    const sub = live && s.chance != null ? `<small>${pc(s.chance)}</small>` : "";
+    return `<div class="gr-t${lost ? " lost" : ""}">${logo(s.team, 30)}<span class="gr-n cond">${esc(s.team.name)}</span>${sub}<b class="num${pre ? " pct" : ""}">${val}</b></div>`;
+  };
+  return `<button class="gr is-${g.state}" data-game="${esc(g.key)}"><div class="gr-st">${st}</div><div class="gr-body">${side(g.away, "away")}${side(g.home, "home")}</div>
+    <div class="gr-say">${esc(verdict(g))}</div></button>`;
+}
+
 // ---------- tabs ----------
 function viewToday(d) {
   const live = d.games.filter((g) => g.state === "live"), pre = d.games.filter((g) => g.state === "pre"), fin = d.games.filter((g) => g.state === "final");
   let h = "";
-  h += paperCard(d.paper);
-  if (live.length) h += `<h2>Live now <span class="count">${live.length}</span></h2>${live.map(gameCard).join("")}`;
+  const todayG = d.games.filter((g) => g.state === "live" || (g.tip_ms && dkey(g.tip_ms) === dkey(Date.now())) || (g.state === "pre" && g.tip_ms - Date.now() < 30 * 3600e3));
+  h += scoreBar(todayG);
+  h += moneyHero(d.paper);
+  const pp = d.paper && d.paper.exists ? d.paper : null;
+  const mine = pp ? (pp.open || []).slice().sort((a, b) => (a.game_state === "live" ? 0 : 1) - (b.game_state === "live" ? 0 : 1)) : [];
+  if (mine.length) h += `<h2>Your bets <span class="count">${mine.length}</span><button class="more" data-tab="bets">All bets</button></h2><div class="tks">${mine.slice(0, 5).map(ticket).join("")}</div>`;
   const close = d.props.filter((p) => p.game_state === "live" && p.current != null && p.line && !p.hit && !p.stat.endsWith("double") && p.current / p.line >= .6)
     .sort((a, b) => b.current / b.line - a.current / a.line).slice(0, 6);
-  if (close.length) h += `<h2>Props close to hitting</h2>` + close.map((p) => `<button class="pick" data-game="${esc(p.game_key)}">${photo(p, 44)}<div class="what"><div class="t">${esc(p.player)} ${p.line}+ ${esc(p.stat_label)}</div><div class="d">Has ${p.current} · needs ${p.line - p.current} more · Kalshi ${pc(p.chance)}</div><div class="prog"><i style="width:${(p.current / p.line) * 100}%"></i></div></div></button>`).join("");
+  if (close.length) h += `<h2>Close to hitting</h2><div class="rings">${close.map(propRing).join("")}</div>`;
   // Best spots, scored by the paper bot's own rules (server: spots.py): the edge
   // is after blending the model with Kalshi and paying the fee, and each line
   // says what the bot is doing about it.
   const sp = (d.spots || []).filter((x) => x.status !== "gap").slice(0, 5).concat((d.spots || []).filter((x) => x.status === "gap").slice(0, 2));
-  if (sp.length) h += `<h2>Best spots right now</h2><div class="small mut" style="margin:-4px 2px 10px">Edge is the bot's own estimate after fees.</div>` + sp.map((x) => {
+  if (sp.length) h += `<h2>Best spots <span class="hint">edge after fees</span></h2><div class="list">` + sp.map((x) => {
     const pic = x.kind === "prop" ? photo({ photo: x.photo, initials: x.initials, team: x.team }, 44) : logo(x.team, 44);
     const cls = x.status === "gap" || x.status === "injury" || x.status === "veto" ? "skip" : x.status === "bet" || x.status === "held" ? "done" : "";
     const info = x.kind === "prop" && x.projection != null ? `Projects ${Number(x.projection).toFixed(1)} · ` : "";
     return `<button class="pick ${cls}" data-game="${esc(x.game_key)}">${pic}<div class="what"><div class="t">${esc(x.title)}</div>
       <div class="d">${info}Model ${pc(x.p)} · Kalshi ${pc(x.mid)}</div><div class="d why">${esc(x.reason)}</div></div>
       <span class="val ${cls ? "" : "good"}">+${Math.round(x.edge * 100)}¢</span></button>`;
-  }).join("");
+  }).join("") + `</div>`;
   const news = d.news.slice(0, 2);
-  if (news.length) h += `<h2>Latest news</h2>${news.map(newsCard).join("")}`;
+  if (news.length) h += `<h2>Latest news<button class="more" data-tab="news">All news</button></h2><div class="list">${news.map(newsCard).join("")}</div>`;
   const soon = pre.filter((g) => g.tip_ms && g.tip_ms - Date.now() < 30 * 3600e3);
-  if (soon.length) h += `<h2>Coming up</h2>${soon.map(gameCard).join("")}`;
-  else if (pre.length) h += `<h2>Next games</h2>${pre.filter((g) => dkey(g.tip_ms) === dkey(pre[0].tip_ms)).map(gameCard).join("")}`;
-  if (fin.length) h += `<h2>Final</h2>${fin.map(gameCard).join("")}`;
+  if (!todayG.length && pre.length) h += `<h2>Next games</h2><div class="list">${pre.filter((g) => dkey(g.tip_ms) === dkey(pre[0].tip_ms)).map(gameRow).join("")}</div>`;
   if (!live.length && !pre.length && !fin.length) {
     h += `<div class="empty">No NBA games right now.</div>`;
   } else if (!live.length && !soon.length && !pre.length) {
@@ -182,7 +270,9 @@ function viewToday(d) {
 }
 function viewGames(d) {
   if (!d.games.length) return `<div class="empty">No NBA games this week.</div>`;
-  return daySwitcher() + (dayGames(currentDay()).map(gameCard).join("") || `<div class="empty">No games this day.</div>`);
+  const gs = dayGames(currentDay());
+  const grp = (t, list) => list.length ? `<h2>${t} <span class="count">${list.length}</span></h2><div class="list">${list.map(gameRow).join("")}</div>` : "";
+  return daySwitcher() + (gs.length ? grp("Live", gs.filter((g) => g.state === "live")) + grp("Up next", gs.filter((g) => g.state === "pre" || g.state === "off")) + grp("Final", gs.filter((g) => g.state === "final")) : `<div class="empty">No games this day.</div>`);
 }
 const STATS = [["all", "All"], ["points", "Points"], ["rebounds", "Rebounds"], ["assists", "Assists"], ["threes", "3-pointers"], ["pra", "Pts+Reb+Ast"], ["steals", "Steals"], ["blocks", "Blocks"], ["double_double", "Double-double"]];
 function viewPlayers(d) {
@@ -236,15 +326,20 @@ function minsPlayed(g) {
 // Live tracker for an open bet: where the stat (or score) stands vs what the bet needs.
 // tone: good = hit/won, ok = on pace, risk = behind pace / losing, bad = busted.
 function tracker(b) {
+  const t = trackInfo(b); if (!t) return "";
+  return t.html;
+}
+// Where an open bet stands: { tn, txt, pct, html } (html = the full tracker block).
+function trackInfo(b) {
   const g = (S.d.games || []).find((x) => x.key === b.game_key);
-  if (!g || (g.state !== "live" && g.state !== "final")) return "";
+  if (!g || (g.state !== "live" && g.state !== "final")) return null;
   const fin = g.state === "final", when = fin ? "Final" : `${qtr(g)} ${esc(g.clock || "")}`, no = (b.side || "yes") === "no";
   // A line from 0 to the goal with a dot that moves along it as the stat grows.
   const row = (tn, text, pct, cur, goal) => {
     const x = Math.max(0, Math.min(100, pct ?? 0));
     const line = pct != null ? `<div class="trk-line"><div class="trk-rail"><i style="width:${x}%"></i><b class="trk-dot" style="left:${x}%"><span>${esc(cur)}</span></b><em class="trk-goal"></em></div>
       <div class="trk-ends"><span>0</span><span>${no ? "Under " : ""}${esc(goal)}${no ? "" : "+"}</span></div></div>` : "";
-    return `<div class="trk ${tn}"><div class="trk-w">${fin ? "Final" : `<span class="live">LIVE</span> ${when}`}</div><div class="trk-t">${text}</div>${line}</div>`;
+    return { tn, txt: text, pct, when: fin ? "Final" : when, fin, html: `<div class="trk ${tn}"><div class="trk-w">${fin ? "Final" : `<span class="live">LIVE</span> ${when}`}</div><div class="trk-t">${text}</div>${line}</div>` };
   };
   const tk = b.ticker || "";
   if (tk.startsWith("KXNBAGAME-")) {
@@ -351,23 +446,22 @@ function viewBets(d) {
   const paused = a.status === "paused", pend = a.pending;
   const stateTxt = pend === "paused" ? "Pausing…" : pend === "running" ? "Starting…" : pend === "reset" ? "Resetting…" : paused ? "Paused" : "Running";
   let h = `<div class="box hero2">
-    <div class="row"><span class="d">Paper account · fake money</span><span class="pill ${paused && !pend ? "warn" : pend ? "" : "good"}"><i></i>${stateTxt}</span></div>
+    <div class="row"><span class="d">Paper account</span><span class="row" style="gap:8px;flex:none"><span class="pill ${paused && !pend ? "warn" : pend ? "" : "good"}"><i></i>${stateTxt}</span><button class="btn sm ${paused ? "go" : ""}" id="pauseBtn" ${pend ? "disabled" : ""}>${paused ? "Resume" : "Pause"}</button></span></div>
     <div class="eqv num">${usd(a.equity)}</div>
     <div class="chg ${tone(a.pnl)}">${Math.abs(a.pnl) < 0.005 ? "Even" : susd(a.pnl) + (a.pnl_pct != null ? ` (${a.pnl >= 0 ? "+" : "−"}${Math.abs(a.pnl_pct * 100).toFixed(1)}%)` : "")} <span class="mut">since ${esc(a.created_ms ? new Date(a.created_ms).toLocaleDateString([], { month: "short", day: "numeric" }) : "start")}</span></div>
     ${equityChart(pp.equity, a.start_cash)}
-    <div class="ctl"><button class="btn ${paused ? "go" : ""}" id="pauseBtn" ${pend ? "disabled" : ""}>${paused ? "Resume betting" : "Pause betting"}</button></div></div>`;
+    ${a.activity ? `<div class="hnow"><i class="${paused ? "" : "on"}"></i><div>${esc(a.activity)}<span>${ago(a.updated_ms)}</span></div></div>` : ""}</div>`;
   if (a.halt_reason) h += `<div class="alert warn">${esc(a.halt_reason)}</div>`;
-  if (a.activity) h += `<div class="box now"><div class="row"><b>Right now</b><span class="mut small">${ago(a.updated_ms)}</span></div><div class="act">${esc(a.activity)}</div></div>`;
   const wl = st.wins + st.losses;
-  h += `<div class="stats">
+  h += `<div class="stats strip3">
     <button data-pop="cash"><b class="num">${usd(a.cash)}</b><span>Cash</span></button>
     <button data-pop="open"><b class="num">${usd(a.open_value)}</b><span>Bets, if sold now</span></button>
     <button data-pop="wl"><b class="num">${wl ? `${st.wins}–${st.losses}` : "–"}</b><span>Won–lost</span></button>
     <button data-pop="rate"><b class="num">${st.win_rate != null ? Math.round(st.win_rate * 100) + "%" : "–"}</b><span>Win rate</span></button>
     <button data-pop="roi"><b class="num ${tone(st.roi)}">${pct1(st.roi)}</b><span>Return (ROI)</span></button></div>`;
   const totBet = pp.open.reduce((x, b) => x + betCost(b), 0);
-  h += sec("open", "Open bets", pp.open.length, (pp.open.length > 1 ? `<div class="small mut" style="margin:-4px 2px 10px">${usd(totBet)} bet in total</div>` : "") + (pp.open.map(openBet).join("") || `<div class="empty">No open bets. The bot bets when the model beats Kalshi's price by enough to cover fees.</div>`));
-  if ((pp.orders || []).length) h += sec("orders", "Waiting to fill", pp.orders.length, `<div class="small mut" style="margin:-4px 2px 10px">Tap one to see the last 5 games, bet it now, or veto it.</div>` + pp.orders.map(orderCard).join(""));
+  h += sec("open", "Open bets", pp.open.length, (pp.open.length > 1 ? `<div class="small mut" style="margin:-4px 2px 10px">${usd(totBet)} bet in total</div>` : "") + (pp.open.length ? `<div class="tks">${pp.open.map(ticket).join("")}</div>` : "" || `<div class="empty">No open bets. The bot bets when the model beats Kalshi's price by enough to cover fees.</div>`));
+  if ((pp.orders || []).length) h += sec("orders", "Waiting to fill", pp.orders.length, `<div class="small mut" style="margin:-4px 2px 10px">Tap one to see the last 5 games, bet it now, or veto it.</div>` + `<div class="tks">${pp.orders.map(waitTicket).join("")}</div>`);
   if (pp.settled.length) {
     // Settled bets grouped by the calendar day of their game. By default only the two
     // most recent game days (normally today and yesterday) show; "Show all" opens the rest.
@@ -391,7 +485,7 @@ function viewBets(d) {
     h += sec("settled", "Settled", pp.settled.length, shown.map((g) => {
       const net = g.bets.reduce((x, b) => x + (b.pnl || 0), 0);
       const word = net < -0.004 ? "Net loss" : "Net profit";
-      return `<div class="dayhead"><b>${esc(label(g))}</b><div class="small ${tone(net)}">${word}: <span class="num">${net < -0.004 ? "−" : ""}${usd(Math.abs(net))}</span></div></div>` + g.bets.map(doneBet).join("");
+      return `<div class="dayhead"><b>${esc(label(g))}</b><div class="small ${tone(net)}">${word}: <span class="num">${net < -0.004 ? "−" : ""}${usd(Math.abs(net))}</span></div></div><div class="tks">` + g.bets.map(doneTicket).join("") + `</div>`;
     }).join("") + (S.allSettled || hidden > 0 ? `<div class="toggle"><button id="moreSettled">${S.allSettled ? "Show fewer" : `Show all ${pp.settled.length} (${hidden} older)`}</button></div>` : ""));
   }
   if (st.by_strategy && st.by_strategy.length) h += sec("strategy", "By strategy", null, `<div class="box">${st.by_strategy.map((x) => `<div class="row"><span>${esc(x.label)} <span class="mut small">· ${x.bets} bet${x.bets === 1 ? "" : "s"}, ${x.wins} won</span></span><b class="num ${tone(x.pnl)}">${susd(x.pnl)}</b></div>`).join("")}</div>`);
@@ -725,7 +819,7 @@ function gameSheet(key) {
   else body = boxTab(S.gtab === a.team.code ? a.team : h.team, det);
   const news = S.gtab === "plays" ? S.d.news.filter((n) => [a.team.code, h.team.code].includes(n.team)).slice(0, 2) : [];
   return `<div class="strip">${strip}</div>
-    <div class="board">${logo(a.team, 48)}${pts(a, "away", lostA)}<div class="mid">${mid}</div>${pts(h, "home", lostH)}${logo(h.team, 48)}</div>
+    <div class="board" style="--ca:${esc(a.team.color || "#334155")};--ch:${esc(h.team.color || "#334155")}">${logo(a.team, 48)}${pts(a, "away", lostA)}<div class="mid">${mid}</div>${pts(h, "home", lostH)}${logo(h.team, 48)}</div>
     ${myBets(key)}
     <div class="tabs2">${tabs.map(([k, l]) => `<button data-gtab="${esc(k)}" class="${S.gtab === k ? "on" : ""}">${esc(l)}</button>`).join("")}</div>
     ${g.state === "pre" && news.length ? news.map(newsCard).join("") : ""}${body}`;
@@ -739,7 +833,7 @@ function myBets(key) {
   if (!open.length && !wait.length && !done.length) return "";
   const n = open.length + wait.length, pnl = done.reduce((x, b) => x + (b.pnl || 0), 0);
   return `<div class="mybets"><h2>Your bets on this game ${n ? `<span class="count">${n}</span>` : ""}</h2>
-    ${open.map((b) => openBet(b, true)).join("")}${wait.map(orderCard).join("")}${done.map(doneBet).join("")}
+    <div class="tks">${open.map(ticket).join("")}${wait.map(waitTicket).join("")}${done.map(doneTicket).join("")}</div>
     ${done.length > 1 ? `<div class="small mut" style="margin:-2px 2px 6px">Settled on this game: <b class="${tone(pnl)}">${susd(pnl)}</b></div>` : ""}</div>`;
 }
 async function loadDetail(key) {
