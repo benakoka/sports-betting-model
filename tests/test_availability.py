@@ -194,3 +194,14 @@ def test_sat_last_game_needs_positive_evidence_to_return():
     assert played(rep(statuses={1: "probable"}))              # cleared on the report
     box.loc[box.athlete_id == 1, "reason"] = "LEFT ANKLE SPRAIN"
     assert played(rep(listed={1}))                            # back from injury, active tonight
+
+
+def test_blank_confirmed_lineup_keeps_expected_starters():
+    import pandas as pd
+    from sbm.modeling.nba.availability import blank_fix
+    lu = pd.DataFrame({"team": ["OKC"] * 7 + ["LAL"] * 6,
+                       "status": ["bench"] * 7 + ["starting"] * 5 + ["bench"],
+                       "prev_status": ["starting"] * 5 + ["bench", None] + ["bench"] * 6})
+    out = blank_fix(lu)
+    assert (out[out.team == "OKC"].status == "starting").sum() == 5
+    assert out[out.team == "LAL"].status.tolist() == lu[lu.team == "LAL"].status.tolist()

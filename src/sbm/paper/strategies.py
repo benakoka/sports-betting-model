@@ -157,12 +157,15 @@ def lineups_known(con: sqlite3.Connection, game_key: str | None, now_ms: int) ->
     if not g or not _table_exists(con, "news_events"):
         return False
     rows = con.execute(
-        """SELECT e.team, COUNT(*) FROM news_events e
+        """SELECT e.team, SUM(e.status='starting'), SUM(e.status='bench' AND e.prev_status='starting')
+           FROM news_events e
            JOIN (SELECT event_key, MAX(id) AS id FROM news_events
                  WHERE sport='nba' AND source='nba_lineups' AND game_date=? AND matchup=? AND detected_ms<=?
                  GROUP BY event_key) l ON e.id=l.id
-           WHERE e.status='starting' GROUP BY e.team""", (g[0], g[1], now_ms)).fetchall()
-    return sum(1 for _, n in rows if n >= 5) >= 2
+           GROUP BY e.team""", (g[0], g[1], now_ms)).fetchall()
+    # At "confirmed" nba.com first benches everyone, then posts the starters
+    # ~30 min later: keep the expected five through that gap (availability.blank_fix).
+    return sum(1 for _, st, demoted in rows if (st or 0) >= 5 or (not st and (demoted or 0) >= 5)) >= 2
 
 
 def _stat_word(stat: str) -> str:
