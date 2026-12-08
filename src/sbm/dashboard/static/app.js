@@ -332,7 +332,7 @@ function equityChart(pts, start) {
   return scrubWrap(`<svg class="eq" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-label="Account value over time">
     <line x1="0" x2="${W}" y1="${Y(start)}" y2="${Y(start)}" stroke="var(--mut)" stroke-dasharray="3 4" stroke-width="1" vector-effect="non-scaling-stroke" opacity=".6"/>
     <path d="${d} L${W},${H} L0,${H}Z" fill="${c}" opacity=".12"/>
-    <path d="${d}" fill="none" stroke="${c}" stroke-width="2.2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/></svg>`,
+    <path d="${d}" fill="none" stroke="${c}" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/></svg>`,
     [{ pts, color: c }], { x0, x1, lo: lo - pad, hi: hi + pad, top: 6, span: H - 12, H, fmt: usd }) + `
     <div class="row small mut" style="margin-top:4px"><span>${esc(day(x0))}</span><span>dashed line = ${usd(start)} start</span><span>now</span></div>`;
 }
@@ -437,7 +437,7 @@ function lineChart(series, { ref = null, fmt = (v) => v, t0 = null } = {}) {
   const paths = series.map((s) => {
     const d = s.pts.map((p, i) => `${i ? "L" : "M"}${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join("");
     return `${series.length === 1 ? `<path d="${d} L${X(s.pts[s.pts.length - 1][0]).toFixed(1)},${H} L${X(s.pts[0][0]).toFixed(1)},${H}Z" fill="${s.color}" opacity=".12"/>` : ""}
-      <path d="${d}" fill="none" stroke="${s.color}" stroke-width="2.2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>`;
+      <path d="${d}" fill="none" stroke="${s.color}" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>`;
   }).join("");
   const refl = ref != null ? `<line x1="0" x2="${W}" y1="${Y(ref)}" y2="${Y(ref)}" stroke="var(--mut)" stroke-dasharray="3 4" stroke-width="1" vector-effect="non-scaling-stroke" opacity=".7"/>` : "";
   const span = x1 - x0, lab = (t) => span < 2 * 86400000 ? time(t) : new Date(t).toLocaleDateString([], { month: "short", day: "numeric" });

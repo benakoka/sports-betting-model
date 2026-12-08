@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no">
   <title>SBM</title>
-  <meta name="theme-color" content="#0a0f1a">
+  <meta name="theme-color" content="#0a0e1a">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -13,7 +13,8 @@
   <link rel="icon" href="/icon-192.png">
   <link rel="manifest" href="/manifest.webmanifest">
   <style>
-    :root { color-scheme: dark; --bg: #070b14; --ink: #eef2f8; --mut: #8592a8; --good: #3ee0a1; --bad: #ff6b6b; }
+    @font-face { font-family: "Big Shoulders Display"; font-weight: 500 900; font-display: swap; src: url("/fonts/big-shoulders.woff2") format("woff2"); }
+    :root { color-scheme: dark; --acc: #ffb224; --bg: #0a0e1a; --ink: #eef2f8; --mut: #8592a8; --good: #3ee0a1; --bad: #ff6b6b; }
     * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
     html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); }
     body { font: 16px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, system-ui, sans-serif;
@@ -21,12 +22,12 @@
            padding: calc(env(safe-area-inset-top, 0px) + 12px) 16px calc(env(safe-area-inset-bottom, 0px) + 12px);
            -webkit-user-select: none; user-select: none; overscroll-behavior: none;
            background:
-             radial-gradient(120% 60% at 50% -10%, rgba(62, 224, 161, .16), transparent 60%),
+             radial-gradient(120% 60% at 50% -10%, rgba(255, 178, 36, .12), transparent 60%),
              radial-gradient(80% 50% at 50% 110%, rgba(56, 120, 255, .10), transparent 60%),
              var(--bg); }
     .brand { display: flex; flex-direction: column; align-items: center; margin-bottom: 26px; }
     .brand img { width: 64px; height: 64px; border-radius: 16px; box-shadow: 0 10px 30px rgba(0,0,0,.45), 0 0 0 1px rgba(255,255,255,.08); }
-    h1 { font: 650 22px/1.2 "SF Pro Display", -apple-system, system-ui, sans-serif; letter-spacing: -.01em; margin: 18px 0 6px; text-align: center; }
+    h1 { font: 800 28px/1.1 "Big Shoulders Display", -apple-system, system-ui, sans-serif; letter-spacing: .04em; text-transform: uppercase; margin: 18px 0 6px; text-align: center; }
     .msg { min-height: 20px; font-size: 14px; color: var(--mut); text-align: center; margin: 0; transition: color .2s; }
     .msg.bad { color: var(--bad); }
     .dots { display: flex; gap: 18px; margin: 4px 0 40px; }
@@ -45,7 +46,7 @@
                   font: 400 32px/1 "SF Pro Display", -apple-system, system-ui, sans-serif; font-variant-numeric: tabular-nums;
                   display: grid; place-items: center; touch-action: manipulation;
                   transition: transform .08s, background .15s, border-color .15s; }
-    .pad button:active, .pad button.hit { transform: scale(.93); background: rgba(62,224,161,.22); border-color: rgba(62,224,161,.55); }
+    .pad button:active, .pad button.hit { transform: scale(.93); background: rgba(255,178,36,.2); border-color: rgba(255,178,36,.55); }
     .pad button.icon { background: none; border-color: transparent; box-shadow: none; color: var(--mut); }
     .pad button.icon:active { background: rgba(255,255,255,.06); }
     .pad button.icon svg { width: 28px; height: 28px; }

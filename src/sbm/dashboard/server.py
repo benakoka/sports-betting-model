@@ -53,7 +53,7 @@ ALLOWED_NETS = [
 mimetypes.add_type("application/manifest+json", ".webmanifest")
 COMPRESSIBLE = {"application/json", "text/html", "text/css", "text/javascript", "application/javascript",
                 "image/svg+xml", "application/manifest+json"}
-PUBLIC = {"/login.html", "/manifest.webmanifest", "/icon-180.png", "/icon-192.png", "/icon-512.png", "/sw.js"}
+PUBLIC = {"/login.html", "/manifest.webmanifest", "/icon-180.png", "/icon-192.png", "/icon-512.png", "/sw.js", "/fonts/big-shoulders.woff2"}
 
 
 def client_allowed(addr: str) -> bool:
