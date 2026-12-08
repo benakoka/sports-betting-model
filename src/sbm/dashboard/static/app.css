@@ -1,3 +1,5 @@
+/* The hidden attribute must win over component display rules (the chart tooltip showed as an empty pill). */
+[hidden] { display: none !important; }
 /* Scoreboard look: night navy, team logos on white discs, one big number per side,
    condensed type for names and numbers, mint for "good". */
 :root {
@@ -215,7 +217,11 @@ body.noscroll { overflow: hidden; }
 .stats b { display: block; font-size: 19px; line-height: 1.15; }
 .stats span { font-size: 12px; color: var(--mut); }
 .bet { display: flex; gap: 12px; align-items: center; background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 12px 14px; margin-bottom: 10px; width: 100%; text-align: left; }
-.bet .what { flex: 1; }
+.bet .what { flex: 1; min-width: 0; }
+.bet.done .t { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.bet .res { display: flex; align-items: flex-start; gap: 8px; margin: 3px 0 1px; min-width: 0; }
+.bet .res .had { min-width: 0; }
+.bet .res .st { flex: none; }
 .bet .t { font-weight: 600; line-height: 1.25; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .bet .d { color: var(--mut); font-size: 13.5px; }
 .bet .d.sm { font-size: 12.5px; }
@@ -327,6 +333,11 @@ h2.fold.shut .caret { transform: rotate(-45deg); }
   #view, .secbody { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); column-gap: 16px; align-items: start; }
   #view > *, .secbody > * { grid-column: 1 / -1; min-width: 0; }
   #view > .game, #view > .pick:not(.papercard), #view > .player, #view > .news, .secbody > .bet { grid-column: auto; }
+  /* Cards in a row share one height; settled titles stay on one line. */
+  .secbody { align-items: stretch; }
+  .secbody > .bet { height: calc(100% - 10px); }
+  .bet.done .t { display: block; white-space: nowrap; text-overflow: ellipsis; }
+  .bet .res .had { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .stats { grid-template-columns: repeat(5, 1fr); } .stats > *, .stats > :nth-child(n+4) { grid-column: auto; }
   .eq { height: 180px; }
   .sheet { left: 220px; }
@@ -343,3 +354,22 @@ h2.fold.shut .caret { transform: rotate(-45deg); }
 .refresh svg { width: 18px; height: 18px; }
 .refresh.spin svg { animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+/* settled-bets calendar */
+.calbar { display: flex; gap: 8px; margin: 0 2px 12px; }
+.chip { font-weight: 600; font-size: 13.5px; padding: 7px 14px; border-radius: 999px; background: var(--card); border: 1px solid var(--line); color: var(--ink); }
+.chip.on { background: var(--card2); }
+.cal { padding: 12px; margin-bottom: 14px; }
+.calhead { display: flex; align-items: center; justify-content: space-between; text-align: center; margin-bottom: 10px; }
+.calnav { width: 36px; height: 36px; border-radius: 50%; font-size: 22px; line-height: 1; color: var(--ink); background: var(--card2); }
+.calgrid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; }
+.calgrid .dow { text-align: center; font-size: 11.5px; color: var(--mut); font-weight: 600; padding-bottom: 2px; }
+.cd { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; min-height: 46px; border-radius: 10px; color: var(--mut); opacity: .45; font-size: 13px; padding: 2px 0; min-width: 0; }
+.cd b { font-weight: 600; }
+.cd.blank { opacity: 0; }
+.cd.has { opacity: 1; color: var(--ink); background: var(--card2); border: 1px solid transparent; }
+.cd.has span { font-size: 10.5px; font-weight: 700; letter-spacing: -.02em; white-space: nowrap; }
+.cd.has.up { background: rgba(62, 224, 161, .12); } .cd.has.down { background: rgba(255, 107, 107, .12); }
+.cd.has.up span { color: var(--good); } .cd.has.down span { color: var(--bad); }
+.cd.today b { text-decoration: underline; text-underline-offset: 3px; }
+.cd.sel { border-color: var(--ink); }
+@media (min-width: 1000px) and (hover: hover) { .cal { max-width: 520px; } .cd { min-height: 56px; } .cd.has:hover { border-color: var(--mut); } }
