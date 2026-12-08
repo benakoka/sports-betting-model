@@ -194,7 +194,7 @@ def _paper(con: sqlite3.Connection, games: list, prices: dict, now: int, rnd: ra
         ticker TEXT, message TEXT);""")
     start = now - 30 * H
     settings = {"max_bet_pct": 0.05, "min_edge": 0.03, "daily_loss_limit": 0.2, "strategies": ["game_model", "prop_model"],
-                "manual_orders": "Bet now or Veto on a waiting order, from the app"}
+                "manual_orders": "Bet now or Veto on a waiting order, from the app", "cash_out": "Cash out from the app"}
     cash = 100.0
     fees = 0.0
     realized = 0.0

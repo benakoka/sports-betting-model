@@ -361,15 +361,17 @@ def read_commands(data_dir: Path) -> list[dict]:
         return []
 
 
-def write_command(data_dir: Path, action: str, order_id) -> dict:
+def write_command(data_dir: Path, action: str, item_id) -> dict:
     """Queue "take" (buy now at Kalshi's ask) or "veto" (cancel, never bet this
-    market again) for one waiting order. The engine runs it on its next cycle
-    and ignores commands for orders that are no longer waiting."""
-    if action not in ("take", "veto"):
+    market again) for a waiting order, or "sell" (cash out now at the bid) for an
+    open bet. The engine runs it on its next cycle and ignores commands for
+    orders or bets that are no longer waiting or open."""
+    if action not in ("take", "veto", "sell"):
         raise ValueError("unknown action")
-    oid = int(order_id)
+    iid = int(item_id)
     now = data.now_ms()
-    cmd = {"id": f"{now}-{oid}-{action}", "order_id": oid, "action": action, "ms": now}
+    cmd = {"id": f"{now}-{iid}-{action}", "action": action, "ms": now,
+           ("position_id" if action == "sell" else "order_id"): iid}
     cmds = [c for c in read_commands(data_dir) if now - int(c.get("ms") or 0) < 86400_000][-49:] + [cmd]
     path = Path(data_dir) / COMMANDS_FILE
     tmp = path.with_suffix(".tmp2")
