@@ -307,3 +307,32 @@ h2.fold.shut .caret { transform: rotate(-45deg); }
 .sc-dot { position: absolute; width: 11px; height: 11px; margin: -5.5px 0 0 -5.5px; border-radius: 50%; border: 2px solid var(--bg); pointer-events: none; }
 .sc-tip { position: absolute; top: -34px; background: var(--card2); border: 1px solid var(--line); border-radius: 9px; padding: 3px 8px; font-size: 12.5px; white-space: nowrap; pointer-events: none; display: flex; gap: 6px; align-items: baseline; z-index: 2; }
 .sc-tip span { color: var(--mut); font-size: 11.5px; }
+
+/* ---------- computer screens (Mac): side navigation, cards in columns ---------- */
+@media (min-width: 1000px) and (hover: hover) {
+  body { padding-left: 220px; padding-bottom: 40px; }
+  .wrap { max-width: 1240px; padding-left: 28px; padding-right: 28px; }
+  header { left: 220px; }
+  header .wrap { padding-block: 16px; }
+  nav { top: 0; bottom: 0; right: auto; width: 220px; padding: 20px 12px; border-top: 0; border-right: 1px solid var(--line); }
+  nav .wrap { display: flex; flex-direction: column; gap: 4px; padding: 0; max-width: none; }
+  nav .wrap::before { content: "SBM"; font-weight: 800; font-size: 22px; letter-spacing: -.02em; padding: 4px 12px 18px; }
+  nav button { flex-direction: row; justify-content: flex-start; gap: 12px; font-size: 15px; font-weight: 600; padding: 10px 12px; border-radius: 12px; }
+  nav button:hover { background: var(--card); color: var(--ink); }
+  nav button.on { background: var(--card2); }
+  nav svg { width: 22px; height: 22px; }
+  .badge { position: static; margin-left: auto; }
+  /* Cards flow into as many columns as fit; headings, charts and notes take the full width. */
+  #view, .secbody { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); column-gap: 16px; align-items: start; }
+  #view > *, .secbody > * { grid-column: 1 / -1; min-width: 0; }
+  #view > .game, #view > .pick:not(.papercard), #view > .player, #view > .news, .secbody > .bet { grid-column: auto; }
+  .stats { grid-template-columns: repeat(6, 1fr); }
+  .eq { height: 180px; }
+  .sheet { left: 220px; }
+  .sheet .bar { left: 220px; }
+  .sheet .wrap { max-width: 920px; }
+  .pop { left: 220px; }
+  .popcard { max-width: 640px; }
+  .search { max-width: 520px; }
+  button.game:hover, .pick:hover, button.bet:hover, .stats > button:hover { border-color: var(--mut); }
+}
