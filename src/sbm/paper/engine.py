@@ -63,6 +63,8 @@ class EngineConfig:
                                  "(rests at the best bid, fills only when the real trade tape reaches it)",
                   "manual_orders": "Bet now (buy at Kalshi's ask) or Veto (cancel, never bet that market "
                                    "again) on a waiting order, from the app",
+                  "cash_out": "Cash out an open bet from the app at Kalshi's current bid (taker fee); "
+                              "the bot then leaves that market alone",
                   "fees": "Kalshi's: taker 0.07*C*P*(1-P); maker 0.0175*C*P*(1-P) on game markets, 0 on props"})
         return json.dumps(d)
 
@@ -180,6 +182,17 @@ class PaperEngine:
             self._done_cmds.add(cid)
             if ts - int(c.get("ms") or 0) > self.cfg.command_max_age_ms:
                 continue
+            if c.get("action") == "sell":
+                try:
+                    p = self.con.execute("SELECT * FROM paper_positions WHERE id=? AND account_id=? AND status='open'",
+                                         (int(c.get("position_id")), aid)).fetchone()
+                    if p is not None:
+                        self.sell_position(p, ts)
+                except (TypeError, ValueError):
+                    pass
+                except Exception:  # one bad command must not stop the trader
+                    log.exception("app command %s failed", cid)
+                continue
             try:
                 o = self.con.execute("SELECT * FROM paper_orders WHERE id=? AND account_id=? AND status='resting'",
                                      (int(c.get("order_id")), aid)).fetchone()
@@ -194,6 +207,72 @@ class PaperEngine:
                     self.take_order(o, ts)
             except Exception:  # one bad command must not stop the trader
                 log.exception("app command %s failed", cid)
+
+    def sell_position(self, p: sqlite3.Row, ts: int) -> int:
+        """Cash out an open bet now: sell into Kalshi's real bids for our side (taker
+        fee), at most 2c below the best bid. Whatever the bids can't absorb stays
+        open. The bot won't buy that market again. Returns contracts sold."""
+        aid, side, tk = p["account_id"], p["side"], p["ticker"]
+        book = self.md.book(tk)
+        bids = book.bids(side) if book else []
+        label = p["title"] or tk
+        if not bids:
+            with self._tx():
+                self._log(aid, ts, "warn", p["strategy"], tk, f"Couldn't cash out {label}: nobody is bidding for it on "
+                                                               "Kalshi right now. The bet is still open.")
+            return 0
+        floor = bids[0][0] - 2 * TICK
+        left, levels = p["count"], []
+        for price, size in bids:
+            if price < floor - 1e-9 or left <= 0:
+                break
+            take = min(left, int(size + 1e-9))
+            if take > 0:
+                levels.append((price, take))
+                left -= take
+        n = p["count"] - left
+        if n < 1:
+            with self._tx():
+                self._log(aid, ts, "warn", p["strategy"], tk, f"Couldn't cash out {label}: not enough bids near the "
+                                                               "best price. The bet is still open.")
+            return 0
+        gross = sum(pr * q for pr, q in levels)
+        fee = F.order_fee(levels, maker=False, maker_fee_series=F.has_maker_fee(tk))
+        frac = n / p["count"]
+        cost, buy_fees = p["cost"] * frac, p["fees"] * frac
+        pnl = round(gross - fee - cost - buy_fees, 6)
+        avg = gross / n
+        with self._tx():
+            if n == p["count"]:
+                pid = p["id"]
+                self.con.execute(
+                    "UPDATE paper_positions SET status='closed', result='sold', closed_ms=?, payout=?, pnl=?, fees=fees+?,"
+                    " mark_price=?, mark_ms=? WHERE id=?", (ts, round(gross, 6), pnl, fee, avg, ts, pid))
+            else:  # partial: the sold part becomes its own closed row, the rest stays open
+                self.con.execute(
+                    "UPDATE paper_positions SET count=count-?, cost=cost-?, fees=fees-? WHERE id=?",
+                    (n, cost, buy_fees, p["id"]))
+                cols = [r[1] for r in self.con.execute("PRAGMA table_info(paper_positions)") if r[1] != "id"]
+                row = {k: p[k] for k in cols}
+                row.update(count=n, cost=cost, fees=buy_fees + fee, status="closed", result="sold", closed_ms=ts,
+                           payout=round(gross, 6), pnl=pnl, mark_price=avg, mark_ms=ts)
+                self.con.execute(f"INSERT INTO paper_positions ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
+                                 [row[k] for k in cols])
+            self.con.execute("UPDATE paper_accounts SET cash=cash+?, realized_pnl=realized_pnl+?, fees_paid=fees_paid+?"
+                             " WHERE id=?", (gross - fee, pnl, fee, aid))
+            self.con.execute(
+                "INSERT INTO paper_trades (account_id, order_id, ts_ms, ticker, event_ticker, game_key, market_kind, title,"
+                " player_id, player_name, side, action, count, price, fee, order_type, model_p, strategy, reason)"
+                " VALUES (?,NULL,?,?,?,?,?,?,?,?,?,'sell',?,?,?,'taker',?,?,?)",
+                (aid, ts, tk, p["event_ticker"], p["game_key"], p["market_kind"], p["title"], p["player_id"],
+                 p["player_name"], side, n, round(avg, 6), fee, p["model_p"], p["strategy"], "cashed out from the app"))
+            self.con.execute("INSERT OR IGNORE INTO paper_vetoes (account_id, ticker, ts_ms, order_id) VALUES (?,?,?,NULL)",
+                             (aid, tk, ts))
+            self._log(aid, ts, "info", p["strategy"], tk,
+                      f"Cashed out {n} x {label} {side.upper()} at {avg * 100:.1f}c from the app: ${gross:,.2f} minus "
+                      f"${fee:,.2f} fee, {'+' if pnl >= 0 else '-'}${abs(pnl):,.2f} overall"
+                      + (f"; {left} still open (no more bids nearby)." if left else "."))
+        return n
 
     def veto_order(self, o: sqlite3.Row, ts: int) -> None:
         with self._tx():

@@ -57,3 +57,65 @@ def test_settings_tell_the_app_bet_now_works(tmp_path):
     con, eng, o = _resting(tmp_path)
     import json
     assert "manual_orders" in json.loads(con.execute("SELECT settings_json FROM paper_accounts").fetchone()[0])
+
+
+def _held(tmp_path):
+    """DAL YES bought at the ask (32c), then the price jumps to 60/62."""
+    from sbm.paper.engine import EngineConfig, PaperEngine
+    from sbm.paper.market import DbMarketData
+    from test_lifecycle import MECH_RULES
+    from test_paper import AWAY, _db, _snap
+    con = _db(tmp_path)
+    eng = PaperEngine(con, DbMarketData(con), EngineConfig(strategies=("game_model",), rules=MECH_RULES,
+                                                           commands_path=tmp_path / "paper_commands.json"))
+    eng.step(T0)
+    p = con.execute("SELECT * FROM paper_positions").fetchone()
+    assert p["status"] == "open"
+    _snap(con, HOME, T0 + 1000, [[0.60, 500]], [[0.38, 500]])
+    _snap(con, AWAY, T0 + 1000, [[0.38, 500]], [[0.60, 500]])
+    return con, eng, p
+
+
+def test_cash_out_sells_at_the_bid_with_taker_fee_and_blocks_rebuying(tmp_path, monkeypatch):
+    con, eng, p = _held(tmp_path)
+    a0 = con.execute("SELECT cash, realized_pnl FROM paper_accounts").fetchone()
+    monkeypatch.setattr(dash_data, "now_ms", lambda: T0 + 5_000)
+    dash_paper.write_command(tmp_path, "sell", p["id"])
+    eng.md.now_ms = T0 + 10_000
+    eng.apply_commands(p["account_id"], T0 + 10_000)
+    q = con.execute("SELECT * FROM paper_positions WHERE id=?", (p["id"],)).fetchone()
+    fee = F.order_fee([(0.60, p["count"])], maker=False, maker_fee_series=True)
+    assert q["status"] == "closed" and q["result"] == "sold" and q["payout"] == pytest.approx(0.60 * p["count"])
+    assert q["pnl"] == pytest.approx(0.60 * p["count"] - fee - p["cost"] - p["fees"])
+    a = con.execute("SELECT cash, realized_pnl FROM paper_accounts").fetchone()
+    assert a["cash"] == pytest.approx(a0["cash"] + 0.60 * p["count"] - fee)
+    assert a["realized_pnl"] == pytest.approx(a0["realized_pnl"] + q["pnl"])
+    assert con.execute("SELECT action FROM paper_trades ORDER BY id DESC").fetchone()[0] == "sell"
+    eng.step(T0 + 60_000)  # the model still likes DAL, but the bot leaves it alone now
+    assert con.execute("SELECT COUNT(*) FROM paper_positions WHERE ticker=?", (HOME,)).fetchone()[0] == 1
+    assert con.execute("SELECT COUNT(*) FROM paper_orders WHERE ticker=? AND status='resting'", (HOME,)).fetchone()[0] == 0
+
+
+def test_cash_out_sells_only_what_the_bids_take(tmp_path, monkeypatch):
+    from test_paper import _snap
+    con, eng, p = _held(tmp_path)
+    _snap(con, HOME, T0 + 2000, [[0.60, 2], [0.50, 500]], [[0.38, 500]])
+    monkeypatch.setattr(dash_data, "now_ms", lambda: T0 + 5_000)
+    dash_paper.write_command(tmp_path, "sell", p["id"])
+    eng.step(T0 + 10_000)
+    rows = con.execute("SELECT status, count FROM paper_positions ORDER BY id").fetchall()
+    assert [tuple(r) for r in rows] == [("open", p["count"] - 2), ("closed", 2)]
+
+
+def test_app_shows_cash_out_value(tmp_path, monkeypatch):
+    import json
+    from sbm.dashboard.server import App
+    con, eng, p = _held(tmp_path)
+    con.commit()
+    monkeypatch.setattr(dash_data, "now_ms", lambda: T0 + 5_000)
+    v = json.loads(json.dumps(App(tmp_path / "db.sqlite3", sample_growth=False).route("/api/app", {}), default=str))
+    b = v["paper"]["open"][0]
+    fee = F.order_fee([(0.60, p["count"])], maker=False, maker_fee_series=True)
+    assert b["sell_now"]["net"] == pytest.approx(round(0.60 * p["count"] - fee, 2))
+    assert b["hold_value"] == pytest.approx(round(0.61 * p["count"], 2))
+    assert "cash_out" in v["paper"]["account"]["settings"]

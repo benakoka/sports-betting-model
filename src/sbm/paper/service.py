@@ -11,7 +11,8 @@ Control: the dashboard writes data/paper_control.json
   {"reset": true, "start_cash": 100, "updated_ms": ...}
 and the engine applies it on its next cycle. Bet now / Veto on a waiting order
 go through data/paper_commands.json {"commands": [{"id", "order_id", "action":
-"take"|"veto", "ms"}]} (sbm.dashboard.paper.write_command).
+"take"|"veto", "ms"}]} and cash out on an open bet as {"position_id", "action":
+"sell"} (sbm.dashboard.paper.write_command).
 """
 
 from __future__ import annotations
