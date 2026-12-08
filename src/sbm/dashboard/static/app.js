@@ -43,9 +43,9 @@ function daySwitcher() {
   const days = gameDays(), cur = currentDay(), i = days.indexOf(cur);
   const [y, m, dd] = cur.split("-").map(Number), ms = new Date(y, m - 1, dd, 12).getTime();
   const n = dayGames(cur).length;
-  return `<div class="days"><button class="arrow" data-day="${esc(days[i - 1] || "")}" ${i > 0 ? "" : "disabled"} aria-label="Previous day">‹</button>
+  return `<div class="days"><button class="arrow" data-day="${esc(days[i - 1] || "")}" ${i > 0 ? "" : "disabled"} aria-label="Previous day"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:block;margin:auto"><path d="m15 18-6-6 6-6"/></svg></button>
     <div class="lbl">${esc(day(ms))}<small>${new Date(ms).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" })} · ${n} game${n === 1 ? "" : "s"}</small></div>
-    <button class="arrow" data-day="${esc(days[i + 1] || "")}" ${i >= 0 && i < days.length - 1 ? "" : "disabled"} aria-label="Next day">›</button></div>`;
+    <button class="arrow" data-day="${esc(days[i + 1] || "")}" ${i >= 0 && i < days.length - 1 ? "" : "disabled"} aria-label="Next day"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:block;margin:auto"><path d="m9 18 6-6-6-6"/></svg></button></div>`;
 }
 const qtr = (g) => g.period > 4 ? `OT${g.period > 5 ? g.period - 4 : ""}` : `Q${g.period}`;
 
@@ -797,7 +797,7 @@ function renderSheet() {
   const el = document.getElementById("sheet");
   if (!S.sheet || !S.d) { el.hidden = true; return; }
   const y = el.scrollTop;
-  el.innerHTML = `<div class="bar"><button class="back" id="close">‹ Back</button></div><div class="wrap">${S.sheet === "game" ? gameSheet(S.openGame) : systemSheet()}</div>`;
+  el.innerHTML = `<div class="bar"><button class="back" id="close"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>Back</button></div><div class="wrap">${S.sheet === "game" ? gameSheet(S.openGame) : systemSheet()}</div>`;
   fitBars(); el.scrollTop = y;
   const on = el.querySelector(".strip .on"); if (on && !S.stripScrolled) { on.scrollIntoView({ inline: "center", block: "nearest" }); S.stripScrolled = true; }
   document.getElementById("close").onclick = () => closeSheet(false);
@@ -817,7 +817,7 @@ function render() {
   document.querySelectorAll("nav button").forEach((b) => b.classList.toggle("on", b.dataset.t === S.tab));
   document.getElementById("ttl").textContent = TITLES[S.tab];
   const view = document.getElementById("view"), d = S.d;
-  if (!d) { view.innerHTML = S.err ? `<div class="alert bad">Can't reach your server (${esc(S.err)}). Check your connection.</div>` : `<div class="empty">Loading…</div>`; return; }
+  if (!d) { view.innerHTML = S.err ? `<div class="alert bad">Can't reach your server (${esc(S.err)}). Check your connection.</div>` : `<div class="skel" style="height:92px"></div><div class="skel" style="height:190px"></div><div class="skel" style="height:190px"></div>`; return; }
   const lv = d.health.alerts.map((a) => a.level), live = d.games.filter((g) => g.state === "live").length;
   const lvl = S.err || lv.includes("bad") ? "bad" : lv.includes("warn") ? "warn" : "good";
   document.getElementById("dot").className = "dot " + lvl;
@@ -877,6 +877,9 @@ async function load() {
 function goTab(t) {
   if (S.sheet) closeSheet(false);
   S.tab = t; put("tab", S.tab); render(); window.scrollTo(0, 0);
+  // Fade the new tab in (only on a tab change, never on the 10-second refresh).
+  const v = document.getElementById("view"); v.classList.remove("enter"); void v.offsetWidth; v.classList.add("enter");
+  clearTimeout(S.enterT); S.enterT = setTimeout(() => v.classList.remove("enter"), 600);
 }
 document.querySelectorAll("nav button").forEach((b) => b.onclick = () => goTab(b.dataset.t));
 document.getElementById("sysBtn").onclick = () => S.d && openSheet("system");
