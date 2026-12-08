@@ -363,8 +363,7 @@ function viewBets(d) {
     <button data-pop="open"><b class="num">${usd(a.open_value)}</b><span>Bets, if sold now</span></button>
     <button data-pop="wl"><b class="num">${wl ? `${st.wins}–${st.losses}` : "–"}</b><span>Won–lost</span></button>
     <button data-pop="rate"><b class="num">${st.win_rate != null ? Math.round(st.win_rate * 100) + "%" : "–"}</b><span>Win rate</span></button>
-    <button data-pop="roi"><b class="num ${tone(st.roi)}">${pct1(st.roi)}</b><span>Return (ROI)</span></button>
-    <button data-pop="fees"><b class="num">${usd(a.fees_paid)}</b><span>Kalshi fees</span></button></div>`;
+    <button data-pop="roi"><b class="num ${tone(st.roi)}">${pct1(st.roi)}</b><span>Return (ROI)</span></button></div>`;
   const totBet = pp.open.reduce((x, b) => x + betCost(b), 0);
   h += sec("open", "Open bets", pp.open.length, (pp.open.length > 1 ? `<div class="small mut" style="margin:-4px 2px 10px">${usd(totBet)} bet in total</div>` : "") + (pp.open.map(openBet).join("") || `<div class="empty">No open bets. The bot bets when the model beats Kalshi's price by enough to cover fees.</div>`));
   if ((pp.orders || []).length) h += sec("orders", "Waiting to fill", pp.orders.length, `<div class="small mut" style="margin:-4px 2px 10px">Tap one to see the last 5 games, bet it now, or veto it.</div>` + pp.orders.map(orderCard).join(""));
