@@ -272,12 +272,29 @@ function tracker(b) {
   if (!fin && pace != null && tn !== "good" && tn !== "bad") txt += ` · on pace for ${Math.round(pace)}`;
   return row(tn, txt, cur / line * 100, cur, line);
 }
+// Once the game is final: did this bet win by the final score / box score? (null = can't tell)
+// Kalshi pays a few minutes later; the money only moves then.
+function finalCall(b) {
+  const g = (S.d.games || []).find((x) => x.key === b.game_key);
+  if (!g || g.state !== "final") return null;
+  const no = (b.side || "yes") === "no", tk = b.ticker || "";
+  let yes = null;
+  if (tk.startsWith("KXNBAGAME-")) {
+    const code = tk.split("-").pop(), ours = g.home.team.code === code ? "home" : "away", them = ours === "home" ? "away" : "home";
+    if (g.score && g.score[ours] != null && g.score[them] != null && g.score[ours] !== g.score[them]) yes = g.score[ours] > g.score[them];
+  } else {
+    const p = (S.d.props || []).find((x) => x.ticker === tk);
+    if (p && p.current != null) yes = p.stat.endsWith("double") ? !!p.current : p.line != null ? p.current >= p.line : null;
+  }
+  return yes == null ? null : no ? !yes : yes;
+}
 function openBet(b, inGame = false) {
   const bet = betCost(b), win = (b.count || 0) - bet;
   const now = b.value != null ? ` · worth ${usd(b.value)} now` : "";
   const pend = b.pending === "sell" ? " · cashing out…" : "";
   return `<button class="bet" data-pos="${esc(b.id)}">${betPic(b)}<div class="what">
-      <div class="t">${esc(betTitle(b))}</div>
+      <div class="t">${esc(betTitle(b))}${(() => { const w = finalCall(b); return w == null ? "" : ` <span class="st ${w ? "good" : "bad"}">${w ? "Won" : "Lost"}</span>`; })()}</div>
+      ${finalCall(b) != null ? `<div class="d sm">${finalCall(b) ? `Won by the final ${(b.ticker || "").startsWith("KXNBAGAME-") ? "score" : "box score"}. Waiting for Kalshi to pay ${usd(b.count || 0)} (usually a few minutes).` : "Lost by the final score. Kalshi will close it out in a few minutes."}</div>` : ""}
       ${money(bet, win)}
       ${tracker(b) || `<div class="d">${betWhen(b)}</div>`}
       <div class="d sm">${esc((b.side || "yes").toUpperCase())} · ${b.count} at ${cents(b.avg_price)}${b.model_p != null ? ` · model ${pc(b.model_p)}` : ""}${now}${pend}</div></div><i class="chev">›</i></button>`;
