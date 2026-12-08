@@ -337,3 +337,9 @@ h2.fold.shut .caret { transform: rotate(-45deg); }
   .search { max-width: 520px; }
   button.game:hover, .pick:hover, button.bet:hover, .stats > button:hover { border-color: var(--mut); }
 }
+/* refresh button beside the status pill */
+.hbtns { display: flex; align-items: center; gap: 8px; }
+.refresh { width: 36px; height: 36px; border-radius: 50%; background: var(--card); border: 1px solid var(--line); color: var(--ink); display: grid; place-items: center; flex: none; }
+.refresh svg { width: 18px; height: 18px; }
+.refresh.spin svg { animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
