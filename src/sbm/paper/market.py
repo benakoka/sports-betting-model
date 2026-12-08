@@ -227,6 +227,10 @@ class LiveMarketData(DbMarketData):
     """Live: logged data first, Kalshi's public REST API as fallback. Read-only,
     no API key. Rate-limited to a few requests a second."""
 
+    # Ask Kalshi's REST API for an open bet's result at most this often (Ben, Dec 7:
+    # was 120 s; settled bets should show up quickly). One small GET per open bet.
+    result_recheck_s = 30.0
+
     def __init__(self, con: sqlite3.Connection, venue: str = "kalshi", rps: float = 3.0):
         super().__init__(con, venue)
         import httpx
@@ -342,7 +346,7 @@ class LiveMarketData(DbMarketData):
         if r:
             return r
         last = self._result_checked.get(ticker, 0)
-        if time.monotonic() - last < 120:
+        if time.monotonic() - last < self.result_recheck_s:
             return None
         self._result_checked[ticker] = time.monotonic()
         d = self._get(f"/markets/{ticker}")
