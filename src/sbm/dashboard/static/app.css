@@ -209,7 +209,8 @@ body.noscroll { overflow: hidden; }
 .btn.go { background: var(--good); color: #062b1d; border-color: transparent; }
 .btn.sm { width: auto; padding: 8px 14px; font-size: 14px; flex: none; }
 .btn.danger { color: var(--bad); }
-.stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 4px 0 6px; }
+.stats { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; margin: 4px 0 6px; }
+.stats > * { grid-column: span 2; } .stats > :nth-child(n+4) { grid-column: span 3; }
 .stats > * { background: var(--card); text-align: left; color: inherit; font: inherit; border: 1px solid var(--line); border-radius: 14px; padding: 10px 10px 9px; }
 .stats b { display: block; font-size: 19px; line-height: 1.15; }
 .stats span { font-size: 12px; color: var(--mut); }
@@ -326,7 +327,7 @@ h2.fold.shut .caret { transform: rotate(-45deg); }
   #view, .secbody { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); column-gap: 16px; align-items: start; }
   #view > *, .secbody > * { grid-column: 1 / -1; min-width: 0; }
   #view > .game, #view > .pick:not(.papercard), #view > .player, #view > .news, .secbody > .bet { grid-column: auto; }
-  .stats { grid-template-columns: repeat(6, 1fr); }
+  .stats { grid-template-columns: repeat(5, 1fr); } .stats > *, .stats > :nth-child(n+4) { grid-column: auto; }
   .eq { height: 180px; }
   .sheet { left: 220px; }
   .sheet .bar { left: 220px; }
