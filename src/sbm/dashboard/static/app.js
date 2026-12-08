@@ -299,12 +299,67 @@ function openBet(b, inGame = false) {
       ${tracker(b) || `<div class="d">${betWhen(b)}</div>`}
       <div class="d sm">${esc((b.side || "yes").toUpperCase())} · ${b.count} at ${cents(b.avg_price)}${b.model_p != null ? ` · model ${pc(b.model_p)}` : ""}${now}${pend}</div></div><i class="chev">›</i></button>`;
 }
+// Settled bets grouped by the calendar day of their game, newest day first.
+function settledGroups(list) {
+  const groups = [];
+  for (const b of list) {
+    const k = b.game_day || dkey(b.closed_ms || b.opened_ms || Date.now());
+    let g = groups.find((x) => x.k === k);
+    if (!g) { g = { k, bets: [] }; groups.push(g); }
+    g.bets.push(b);
+  }
+  return groups.sort((a, b) => (a.k < b.k ? 1 : -1));
+}
+function dayLabel(k) {
+  const yd = new Date(); yd.setDate(yd.getDate() - 1);
+  if (k === dkey(Date.now())) return "Today";
+  if (k === dkey(yd.getTime())) return "Yesterday";
+  const [y, m, d] = k.split("-").map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString([], { weekday: "long", month: "short", day: "numeric" });
+}
+function dayBlock(g) {
+  const net = g.bets.reduce((x, b) => x + (b.pnl || 0), 0);
+  const word = net < -0.004 ? "Net loss" : "Net profit";
+  return `<div class="dayhead"><b>${esc(dayLabel(g.k))}</b><div class="small ${tone(net)}">${word}: <span class="num">${net < -0.004 ? "−" : ""}${usd(Math.abs(net))}</span></div></div>` + g.bets.map(doneBet).join("");
+}
+function settledSheet() {
+  const list = (S.d.paper && S.d.paper.settled) || [];
+  const groups = settledGroups(list), byDay = Object.fromEntries(groups.map((g) => [g.k, g]));
+  const sum = (bets) => bets.reduce((x, b) => x + (b.pnl || 0), 0);
+  const money = (v) => `${v < -0.004 ? "−" : ""}${usd(Math.abs(v))}`;
+  const net = sum(list);
+  if (S.calDay && !byDay[S.calDay]) S.calDay = null;
+  const shown = S.calDay ? [byDay[S.calDay]] : groups;
+  let h = `<h2 style="margin:4px 2px 2px">All settled bets</h2><div class="small mut" style="margin:0 2px 12px">${list.length} bet${list.length === 1 ? "" : "s"} · <span class="${tone(net)}">${net < -0.004 ? "Net loss" : "Net profit"}: <span class="num">${money(net)}</span></span></div>
+    <div class="calbar"><button class="chip ${S.calOpen ? "on" : ""}" data-cal="toggle">${S.calOpen ? "Hide calendar" : "Calendar"}</button>${S.calDay ? `<button class="chip" data-cal="clear">All days ✕</button>` : ""}</div>`;
+  if (S.calOpen) {
+    const latest = groups.length ? groups[0].k.slice(0, 7) : dkey(Date.now()).slice(0, 7);
+    const ym = S.calMonth || (S.calDay || latest).slice(0, 7);
+    const [y, m] = ym.split("-").map(Number);
+    const first = new Date(y, m - 1, 1), days = new Date(y, m, 0).getDate(), today = dkey(Date.now());
+    const monthBets = groups.filter((g) => g.k.startsWith(ym)).flatMap((g) => g.bets), mnet = sum(monthBets);
+    let cells = "";
+    for (let i = 0; i < first.getDay(); i++) cells += `<div class="cd blank"></div>`;
+    for (let d = 1; d <= days; d++) {
+      const k = `${ym}-${String(d).padStart(2, "0")}`, g = byDay[k];
+      const v = g ? sum(g.bets) : 0;
+      cells += g ? `<button class="cd has ${tone(v)} ${S.calDay === k ? "sel" : ""} ${k === today ? "today" : ""}" data-cal="day" data-k="${k}"><b>${d}</b><span class="num">${v < -0.004 ? "−" : "+"}${usd(Math.abs(v))}</span></button>`
+        : `<div class="cd ${k === today ? "today" : ""}"><b>${d}</b></div>`;
+    }
+    const step = (n) => { const t = new Date(y, m - 1 + n, 1); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}`; };
+    h += `<div class="box cal"><div class="calhead"><button class="calnav" data-cal="month" data-k="${step(-1)}" aria-label="Previous month">‹</button>
+      <div><b>${first.toLocaleDateString([], { month: "long", year: "numeric" })}</b><div class="small ${tone(mnet)}">${monthBets.length ? `${mnet < -0.004 ? "Net loss" : "Net profit"}: <span class="num">${money(mnet)}</span>` : `<span class="mut">No bets this month</span>`}</div></div>
+      <button class="calnav" data-cal="month" data-k="${step(1)}" aria-label="Next month">›</button></div>
+      <div class="calgrid">${["S", "M", "T", "W", "T", "F", "S"].map((x) => `<div class="dow">${x}</div>`).join("")}${cells}</div></div>`;
+  }
+  return h + `<div class="secbody">${shown.map(dayBlock).join("") || `<div class="empty">No settled bets yet.</div>`}</div>`;
+}
 function doneBet(b) {
   // Kalshi's result decides Won/Lost (settle_value is what our side paid per contract).
   const sv = b.settle_value, won = sv != null ? sv >= 1 : (b.pnl || 0) > 0, lost = sv != null ? sv <= 0 : (b.pnl || 0) < 0;
   const tag = b.provisional ? `<span class="st ${won ? "good" : "bad"}">${won ? "Won" : "Lost"}</span>` : b.status === "closed" ? `<span class="st">Sold</span>` : won ? `<span class="st good">Won</span>` : lost ? `<span class="st bad">Lost</span>` : sv != null ? `<span class="st">Paid ${cents(sv)}</span>` : `<span class="st">Push</span>`;
-  return `<div class="bet">${betPic(b, 40)}<div class="what"><div class="t">${esc(betTitle(b))} ${tag}</div>
-      ${b.outcome ? `<div class="d had">${esc(b.outcome.text)}</div>` : ""}
+  return `<div class="bet done">${betPic(b, 40)}<div class="what"><div class="t" title="${esc(betTitle(b))}">${esc(betTitle(b))}</div>
+      <div class="d res">${tag}${b.outcome ? `<span class="had">${esc(b.outcome.text)}</span>` : ""}</div>
       ${b.provisional ? `<div class="d sm">${won ? `Waiting for Kalshi to pay ${usd(b.payout)}` : "Waiting for Kalshi to confirm"}</div>` : ""}
       ${b.mismatch ? `<div class="d sm" style="color:var(--warn)">Kalshi's result differs from the box score the app first used.</div>` : ""}
       <div class="d">Bet ${usd(betCost(b))}${b.closed_ms ? ` · ${ago(b.closed_ms)}` : ""}</div></div>
@@ -388,30 +443,12 @@ function viewBets(d) {
   h += sec("open", "Open bets", pp.open.length, (pp.open.length > 1 ? `<div class="small mut" style="margin:-4px 2px 10px">${usd(totBet)} bet in total</div>` : "") + (pp.open.map(openBet).join("") || `<div class="empty">No open bets. The bot bets when the model beats Kalshi's price by enough to cover fees.</div>`));
   if ((pp.orders || []).length) h += sec("orders", "Waiting to fill", pp.orders.length, `<div class="small mut" style="margin:-4px 2px 10px">Tap one to see the last 5 games, bet it now, or veto it.</div>` + pp.orders.map(orderCard).join(""));
   if (pp.settled.length) {
-    // Settled bets grouped by the calendar day of their game. By default only the two
-    // most recent game days (normally today and yesterday) show; "Show all" opens the rest.
-    const groups = [];
-    for (const b of pp.settled) {
-      const k = b.game_day || dkey(b.closed_ms || b.opened_ms || Date.now());
-      let g = groups.find((x) => x.k === k);
-      if (!g) { g = { k, bets: [] }; groups.push(g); }
-      g.bets.push(b);
-    }
-    groups.sort((a, b) => (a.k < b.k ? 1 : -1));
-    const yd = new Date(); yd.setDate(yd.getDate() - 1);
-    const shown = S.allSettled ? groups : groups.slice(0, 2);
-    const hidden = pp.settled.length - shown.reduce((x, g) => x + g.bets.length, 0);
-    const label = (g) => {
-      if (g.k === dkey(Date.now())) return "Today";
-      if (g.k === dkey(yd.getTime())) return "Yesterday";
-      const [y, m, d] = g.k.split("-").map(Number);
-      return new Date(y, m - 1, d).toLocaleDateString([], { weekday: "long", month: "short", day: "numeric" });
-    };
-    h += sec("settled", "Settled", pp.settled.length, shown.map((g) => {
-      const net = g.bets.reduce((x, b) => x + (b.pnl || 0), 0);
-      const word = net < -0.004 ? "Net loss" : "Net profit";
-      return `<div class="dayhead"><b>${esc(label(g))}</b><div class="small ${tone(net)}">${word}: <span class="num">${net < -0.004 ? "−" : ""}${usd(Math.abs(net))}</span></div></div>` + g.bets.map(doneBet).join("");
-    }).join("") + (S.allSettled || hidden > 0 ? `<div class="toggle"><button id="moreSettled">${S.allSettled ? "Show fewer" : `Show all ${pp.settled.length} (${hidden} older)`}</button></div>` : ""));
+    // Only the latest game day shows here (today, or the last day with games);
+    // "Show all" opens a screen with every settled bet, day by day.
+    const groups = settledGroups(pp.settled), first = groups.slice(0, 1);
+    const more = pp.settled.length - first[0].bets.length;
+    h += sec("settled", "Settled", pp.settled.length, first.map(dayBlock).join("") +
+      `<div class="toggle"><button id="moreSettled">Show all ${pp.settled.length} settled bet${pp.settled.length === 1 ? "" : "s"}${more > 0 ? ` (${more} older)` : ""}</button></div>`);
   }
   if (st.by_strategy && st.by_strategy.length) h += sec("strategy", "By strategy", null, `<div class="box">${st.by_strategy.map((x) => `<div class="row"><span>${esc(x.label)} <span class="mut small">· ${x.bets} bet${x.bets === 1 ? "" : "s"}, ${x.wins} won</span></span><b class="num ${tone(x.pnl)}">${susd(x.pnl)}</b></div>`).join("")}</div>`);
   if (pp.log.length) h += sec("log", "What the bot is doing", null, `<div class="box log">${pp.log.slice(0, S.allLog ? 60 : 8).map((l) => `<div class="lg ${esc(l.level)}"><i></i><div><div>${esc(l.message)}</div><div class="mut small">${ago(l.ts_ms)}</div></div></div>`).join("")}
@@ -816,12 +853,20 @@ function renderSheet() {
   const el = document.getElementById("sheet");
   if (!S.sheet || !S.d) { el.hidden = true; return; }
   const y = el.scrollTop;
-  el.innerHTML = `<div class="bar"><button class="back" id="close">‹ Back</button></div><div class="wrap">${S.sheet === "game" ? gameSheet(S.openGame) : systemSheet()}</div>`;
+  el.innerHTML = `<div class="bar"><button class="back" id="close">‹ Back</button></div><div class="wrap">${S.sheet === "game" ? gameSheet(S.openGame) : S.sheet === "settled" ? settledSheet() : systemSheet()}</div>`;
   fitBars(); el.scrollTop = y;
   const on = el.querySelector(".strip .on"); if (on && !S.stripScrolled) { on.scrollIntoView({ inline: "center", block: "nearest" }); S.stripScrolled = true; }
   document.getElementById("close").onclick = () => closeSheet(false);
   const lk = document.getElementById("lockNow");
   if (lk) lk.onclick = () => fetch("/api/logout", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }).finally(() => location.replace("/"));
+  el.querySelectorAll("[data-cal]").forEach((b) => b.onclick = () => {
+    const a = b.dataset.cal;
+    if (a === "toggle") S.calOpen = !S.calOpen;
+    else if (a === "clear") S.calDay = null;
+    else if (a === "month") S.calMonth = b.dataset.k;
+    else if (a === "day") { S.calDay = S.calDay === b.dataset.k ? null : b.dataset.k; S.calMonth = b.dataset.k.slice(0, 7); }
+    renderSheet();
+  });
   const ap = document.getElementById("allPlays"); if (ap) ap.onclick = () => { S.allPlays = !S.allPlays; renderSheet(); };
   const svg = document.getElementById("chart");
   if (svg) { const g = S.d.games.find((x) => x.key === S.openGame); if (g) drawChart(svg, g.home.ticker, chartColor(g.home.team.color)); }
@@ -851,7 +896,7 @@ function render() {
     if (!S.confirmReset) { S.confirmReset = true; render(); setTimeout(() => { S.confirmReset = false; if (S.tab === "bets") render(); }, 4000); return; }
     S.confirmReset = false; rb.disabled = true; paperAction("reset");
   };
-  const ms = document.getElementById("moreSettled"); if (ms) ms.onclick = () => { S.allSettled = !S.allSettled; render(); };
+  const ms = document.getElementById("moreSettled"); if (ms) ms.onclick = () => { S.calDay = null; S.calMonth = null; openSheet("settled"); };
   const ml = document.getElementById("moreLog"); if (ml) ml.onclick = () => { S.allLog = !S.allLog; render(); };
   const q = document.getElementById("q");
   if (q) { q.oninput = (e) => { S.q = e.target.value; render(); }; if (focused) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); } }
