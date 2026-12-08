@@ -302,9 +302,11 @@ function openBet(b, inGame = false) {
 function doneBet(b) {
   // Kalshi's result decides Won/Lost (settle_value is what our side paid per contract).
   const sv = b.settle_value, won = sv != null ? sv >= 1 : (b.pnl || 0) > 0, lost = sv != null ? sv <= 0 : (b.pnl || 0) < 0;
-  const tag = b.status === "closed" ? `<span class="st">Sold</span>` : won ? `<span class="st good">Won</span>` : lost ? `<span class="st bad">Lost</span>` : sv != null ? `<span class="st">Paid ${cents(sv)}</span>` : `<span class="st">Push</span>`;
+  const tag = b.provisional ? `<span class="st ${won ? "good" : "bad"}">${won ? "Won" : "Lost"}</span>` : b.status === "closed" ? `<span class="st">Sold</span>` : won ? `<span class="st good">Won</span>` : lost ? `<span class="st bad">Lost</span>` : sv != null ? `<span class="st">Paid ${cents(sv)}</span>` : `<span class="st">Push</span>`;
   return `<div class="bet">${betPic(b, 40)}<div class="what"><div class="t">${esc(betTitle(b))} ${tag}</div>
       ${b.outcome ? `<div class="d had">${esc(b.outcome.text)}</div>` : ""}
+      ${b.provisional ? `<div class="d sm">${won ? `Waiting for Kalshi to pay ${usd(b.payout)}` : "Waiting for Kalshi to confirm"}</div>` : ""}
+      ${b.mismatch ? `<div class="d sm" style="color:var(--warn)">Kalshi's result differs from the box score the app first used.</div>` : ""}
       <div class="d">Bet ${usd(betCost(b))}${b.closed_ms ? ` · ${ago(b.closed_ms)}` : ""}</div></div>
     <div class="amt"><b class="num ${tone(b.pnl)}">${susd(b.pnl)}</b></div></div>`;
 }
