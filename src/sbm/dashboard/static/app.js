@@ -880,6 +880,12 @@ function goTab(t) {
 }
 document.querySelectorAll("nav button").forEach((b) => b.onclick = () => goTab(b.dataset.t));
 document.getElementById("sysBtn").onclick = () => S.d && openSheet("system");
+// Manual refresh: reload everything now (and the open game's plays).
+document.getElementById("refreshBtn").onclick = async (e) => {
+  const btn = e.currentTarget; if (btn.classList.contains("spin")) return;
+  btn.classList.add("spin");
+  try { await load(); if (S.sheet === "game" && S.openGame) await loadDetail(S.openGame); } finally { setTimeout(() => btn.classList.remove("spin"), 400); }
+};
 document.addEventListener("click", (e) => {
   const pop = document.getElementById("pop");
   if (pop && e.target.closest("#pop")) {
