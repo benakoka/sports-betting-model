@@ -275,11 +275,12 @@ function tracker(b) {
 function openBet(b, inGame = false) {
   const bet = betCost(b), win = (b.count || 0) - bet;
   const now = b.value != null ? ` · worth ${usd(b.value)} now` : "";
-  return `<button class="bet" ${b.game_key && !inGame ? `data-game="${esc(b.game_key)}"` : ""}>${betPic(b)}<div class="what">
+  const pend = b.pending === "sell" ? " · cashing out…" : "";
+  return `<button class="bet" data-pos="${esc(b.id)}">${betPic(b)}<div class="what">
       <div class="t">${esc(betTitle(b))}</div>
       ${money(bet, win)}
       ${tracker(b) || `<div class="d">${betWhen(b)}</div>`}
-      <div class="d sm">${esc((b.side || "yes").toUpperCase())} · ${b.count} at ${cents(b.avg_price)}${b.model_p != null ? ` · model ${pc(b.model_p)}` : ""}${now}</div></div></button>`;
+      <div class="d sm">${esc((b.side || "yes").toUpperCase())} · ${b.count} at ${cents(b.avg_price)}${b.model_p != null ? ` · model ${pc(b.model_p)}` : ""}${now}${pend}</div></div><i class="chev">›</i></button>`;
 }
 function doneBet(b) {
   // Kalshi's result decides Won/Lost (settle_value is what our side paid per contract).
@@ -540,6 +541,28 @@ function orderPop(o, pp) {
       <p class="small mut" style="margin:8px 0 0">Veto cancels this bid, and the bot will never bet this market again.</p>`
       : `<p class="small mut">Bet now and Veto turn on once the bot's next update is live (tonight, after the games).</p>`}`;
 }
+// Tap an open bet: what it's worth now, and a Cash out button (sell at Kalshi's bid).
+function betPop(b, pp) {
+  const can = pp.account.settings && pp.account.settings.cash_out;
+  const cost = betCost(b), sn = b.sell_now, n = b.count || 0;
+  const busy = b.pending === "sell" ? `<div class="alert">Cashing out… The bot does this on its next check (within about 20 seconds).</div>` : "";
+  const part = sn && sn.count < n ? `<p class="small mut" style="margin:6px 0 0">Only ${sn.count} of ${n} can sell near the best bid right now; the rest would stay open.</p>` : "";
+  const btn = !sn ? `<button class="btn" disabled>Nobody is bidding for this on Kalshi right now</button>`
+    : `<button class="btn ${sn.pnl >= 0 ? "go" : "danger"}" data-cmd="sell" ${b.pending ? "disabled" : ""}>${S.confirmVeto ? `Tap again to cash out for ${usd(sn.net)}` : `Cash out · ${usd(sn.net)} (${susd(sn.pnl)})`}</button>`;
+  return `<div class="pophead"><div style="display:flex;gap:12px;align-items:center">${betPic(b, 48)}<div><div class="t" style="font-weight:700;font-size:17px">${esc(betTitle(b))}</div>
+      <div class="d small mut">${esc(b.game_label || "")}${b.game_state === "pre" && b.tip_ms ? ` · ${esc(time(b.tip_ms))}` : ""}</div></div></div><button class="x" data-popclose aria-label="Close">×</button></div>
+    ${tracker(b)}
+    <div class="box" style="margin:12px 0 10px">
+      <div class="row small"><span class="mut">Bet</span><span>${usd(cost)} · ${n} at ${cents(b.avg_price)}</span></div>
+      <div class="row small"><span class="mut">If it hits</span><span>${usd(n)} (${susd(n - cost)})</span></div>
+      <div class="row small"><span class="mut">Cash out now</span><span>${sn ? `${usd(sn.net)} (${susd(sn.pnl)}) · ${sn.count} at ${cents(sn.price)}, after ${usd(sn.fee)} fee` : "no bids"}</span></div>
+      ${b.hold_value != null ? `<div class="row small"><span class="mut">Holding is worth</span><span>about ${usd(b.hold_value)} at Kalshi's mid price</span></div>` : ""}
+    </div>
+    <p class="small mut" style="margin:0 0 12px">Cashing out sells below what Kalshi itself thinks the bet is worth. Our study of every NBA market since October found that cashing out early lost money on average compared with holding. It's best saved for when the reason for the bet is gone, like bad injury news.</p>
+    ${busy}${can ? `<div class="popbtns">${btn}${b.game_key ? `<button class="btn" data-popgame="${esc(b.game_key)}">Open the game</button>` : ""}</div>${part}
+      <p class="small mut" style="margin:8px 0 0">After a cash out, the bot won't bet this market again.</p>`
+      : `<p class="small mut">Cash out turns on once the bot's next update is live (tonight, after the games).</p>${b.game_key ? `<div class="popbtns"><button class="btn" data-popgame="${esc(b.game_key)}">Open the game</button></div>` : ""}`}`;
+}
 function openPop(kind, key) {
   if (!S.pop && !S.sheet) { try { history.pushState({ pop: 1 }, ""); } catch {} }
   S.pop = { kind, key }; S.confirmVeto = false; renderPop();
@@ -555,7 +578,10 @@ function renderPop() {
   if (!S.pop || !S.d || !S.d.paper || !S.d.paper.exists) { if (el) el.remove(); document.body.classList.toggle("noscroll", !!S.sheet); return; }
   const pp = S.d.paper;
   let html;
-  if (S.pop.kind === "order") {
+  if (S.pop.kind === "pos") {
+    const b = (pp.open || []).find((x) => String(x.id) === String(S.pop.key));
+    html = b ? betPop(b, pp) : `<div class="pophead"><div class="t">This bet is no longer open</div><button class="x" data-popclose aria-label="Close">×</button></div><p class="mut small">It settled or was cashed out. Check Settled and the bot's log.</p>`;
+  } else if (S.pop.kind === "order") {
     const o = (pp.orders || []).find((x) => String(x.id) === String(S.pop.key));
     html = o ? orderPop(o, pp) : `<div class="pophead"><div class="t">This bid is no longer waiting</div><button class="x" data-popclose aria-label="Close">×</button></div><p class="mut small">It filled, was bet, vetoed, or pulled. Check Open bets and the bot's log.</p>`;
   } else html = statPop(S.pop.kind, pp);
@@ -565,10 +591,10 @@ function renderPop() {
 }
 async function orderCmd(action, id) {
   try {
-    const r = await fetch("/api/paper", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action, order_id: id }) });
+    const r = await fetch("/api/paper", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(action === "sell" ? { action, position_id: id } : { action, order_id: id }) });
     if (r.status === 401) { location.replace("/"); return; }
     if (!r.ok) throw new Error("HTTP " + r.status);
-    const o = S.d && S.d.paper && (S.d.paper.orders || []).find((x) => String(x.id) === String(id)); if (o) o.pending = action;
+    const o = S.d && S.d.paper && [...(S.d.paper.orders || []), ...(S.d.paper.open || [])].find((x) => String(x.id) === String(id) && (action === "sell") === (x.avg_price != null)); if (o) o.pending = action;
   } catch (e) { S.err = "couldn't send: " + (e.message || e); }
   S.confirmVeto = false; renderPop(); render(); setTimeout(load, 1500);
 }
@@ -752,10 +778,10 @@ function systemSheet() {
     <div class="box"><div class="row"><b>This phone</b><button class="btn" id="lockNow" style="width:auto;padding:8px 16px">Lock app</button></div>
       <p class="mut small" style="margin:8px 0 0">Signs this phone out. You'll need your PIN to get back in.</p></div>`;
 }
-function openSheet(kind, key) {
+function openSheet(kind, key, noPush) {
   if (kind === "game" && key !== S.openGame) { S.detail = null; S.gtab = S.gtab === "props" || S.gtab === "odds" ? S.gtab : "plays"; S.stripScrolled = false; loadDetail(key); }
   // One history entry per open sheet, so the phone's back gesture closes it.
-  if (!S.sheet) { try { history.pushState({ sheet: 1 }, ""); } catch {} }
+  if (!S.sheet && !noPush) { try { history.pushState({ sheet: 1 }, ""); } catch {} }
   S.sheet = kind; S.openGame = key || null;
   const el = document.getElementById("sheet");
   el.hidden = false; el.scrollTop = 0; document.body.classList.add("noscroll");
@@ -860,8 +886,9 @@ document.addEventListener("click", (e) => {
     if (e.target === pop || e.target.closest("[data-popclose]")) { closePop(false); return; }
     const rg = e.target.closest("[data-range]"); if (rg) { S.popRange = rg.dataset.range; renderPop(); return; }
     const cm = e.target.closest("[data-cmd]");
-    if (cm && !cm.disabled && S.pop && S.pop.kind === "order") {
-      if (cm.dataset.cmd === "veto" && !S.confirmVeto) { S.confirmVeto = true; renderPop(); setTimeout(() => { if (S.confirmVeto) { S.confirmVeto = false; renderPop(); } }, 4000); return; }
+    const pg = e.target.closest("[data-popgame]"); if (pg) { const k = pg.dataset.popgame; S.pop = null; S.confirmVeto = false; renderPop(); try { history.replaceState({ sheet: 1 }, ""); } catch {} openSheet("game", k, true); return; }
+    if (cm && !cm.disabled && S.pop && (S.pop.kind === "order" || S.pop.kind === "pos")) {
+      if ((cm.dataset.cmd === "veto" || cm.dataset.cmd === "sell") && !S.confirmVeto) { S.confirmVeto = true; renderPop(); setTimeout(() => { if (S.confirmVeto) { S.confirmVeto = false; renderPop(); } }, 4000); return; }
       cm.disabled = true; orderCmd(cm.dataset.cmd, S.pop.key);
     }
     return;
@@ -869,6 +896,7 @@ document.addEventListener("click", (e) => {
   const fs = e.target.closest("[data-sec]"); if (fs) { const k = fs.dataset.sec; if (S.closed[k]) delete S.closed[k]; else S.closed[k] = 1; put("closedSecs", JSON.stringify(S.closed)); render(); return; }
   const sp = e.target.closest("[data-pop]"); if (sp) { openPop(sp.dataset.pop); return; }
   const od = e.target.closest("[data-order]"); if (od) { openPop("order", od.dataset.order); return; }
+  const ps = e.target.closest("[data-pos]"); if (ps) { openPop("pos", ps.dataset.pos); return; }
   const tb = e.target.closest("[data-tab]"); if (tb) { goTab(tb.dataset.tab); return; }
   const st = e.target.closest("[data-stat]"); if (st) { S.stat = st.dataset.stat; render(); return; }
   const dy = e.target.closest("[data-day]"); if (dy) { if (dy.dataset.day) { S.day = dy.dataset.day; render(); } return; }

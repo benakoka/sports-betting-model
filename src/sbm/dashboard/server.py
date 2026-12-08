@@ -152,6 +152,35 @@ class App:
         md.now_ms = data.now_ms()
         cmds = {c.get("order_id"): c.get("action") for c in paper.read_commands(self.db_path.parent)
                 if data.now_ms() - int(c.get("ms") or 0) < 600_000}
+        sells = {c.get("position_id") for c in paper.read_commands(self.db_path.parent)
+                 if c.get("action") == "sell" and data.now_ms() - int(c.get("ms") or 0) < 600_000}
+        for p in pv.get("open") or []:
+            # Cash out now: walk our side's bids (same rule as the engine), taker fee.
+            p["pending"] = "sell" if p.get("id") in sells else None
+            tk, side, n = p.get("ticker") or "", p.get("side") or "yes", p.get("count") or 0
+            book = md.book(tk)
+            bids = book.bids(side) if book else []
+            if bids and n:
+                left, levels = n, []
+                for price, size in bids:
+                    if price < bids[0][0] - 0.02 - 1e-9 or left <= 0:
+                        break
+                    q = min(left, int(size + 1e-9))
+                    if q > 0:
+                        levels.append((price, q))
+                        left -= q
+                if levels:
+                    gross = sum(a * b for a, b in levels)
+                    fee = F.order_fee(levels, maker=False, maker_fee_series=F.has_maker_fee(tk))
+                    sold = n - left
+                    p["sell_now"] = {"count": sold, "price": round(gross / sold, 4), "gross": round(gross, 2),
+                                     "fee": round(fee, 2), "net": round(gross - fee, 2),
+                                     "pnl": round(gross - fee - (p.get("cost") or 0) * sold / n
+                                                  - (p.get("fees") or 0) * sold / n, 2)}
+            if book is not None:
+                b, a = book.best_bid(side), book.best_ask(side)
+                if b is not None and a is not None:
+                    p["hold_value"] = round((b + a) / 2 * n, 2)
         for o in pv.get("orders") or []:
             o["pending"] = cmds.get(o.get("id"))
             tk = o.get("ticker") or ""
@@ -285,8 +314,10 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                     self._json(401, {"error": "locked"})
                     return
                 try:
-                    if str(body.get("action")) in ("take", "veto"):
-                        cmd = paper.write_command(app.db_path.parent, str(body.get("action")), body.get("order_id"))
+                    if str(body.get("action")) in ("take", "veto", "sell"):
+                        cmd = paper.write_command(app.db_path.parent, str(body.get("action")),
+                                                  body.get("position_id") if body.get("action") == "sell"
+                                                  else body.get("order_id"))
                         log.warning("Paper order command: %s", cmd)
                         self._json(200, {"ok": True, "command": cmd})
                         return
