@@ -348,14 +348,14 @@ def test_refresher_reprices_props_on_news(tmp_path):
         svc.now_ms = real
 
 
-def _starters(tmp_path, team, n=5, ts=T0 - 600_000):
+def _starters(tmp_path, team, n=5, ts=T0 - 600_000, status="starting", prev=None):
     from sbm.news.store import NewsStore
     ns = NewsStore(tmp_path / "db.sqlite3")
     for i in range(n):
         ns.conn.execute(
             "INSERT INTO news_events (sport, detected_ms, source, kind, headline, event_key, is_baseline,"
-            " game_date, matchup, team, status) VALUES ('nba',?,'nba_lineups','lineup','x',?,1,"
-            "'2026-12-04','SAS@DAL',?,'starting')", (ts, f"g|{team}{i}", team))
+            " game_date, matchup, team, status, prev_status) VALUES ('nba',?,'nba_lineups','lineup','x',?,1,"
+            "'2026-12-04','SAS@DAL',?,?,?)", (ts, f"g|{team}{i}", team, status, prev))
     ns.conn.commit()
     ns.conn.close()
 
@@ -371,3 +371,14 @@ def test_props_wait_for_both_starting_fives(tmp_path):
     _starters(tmp_path, "DAL")
     eng.step(T0 + 20_000)
     assert con.execute("SELECT COUNT(*) FROM paper_orders").fetchone()[0] == 1
+
+
+def test_confirmed_blank_lineup_keeps_the_expected_five(tmp_path):
+    from sbm.paper.strategies import lineups_known
+    con = _db(tmp_path)
+    _starters(tmp_path, "SAS")
+    _starters(tmp_path, "DAL")
+    _starters(tmp_path, "SAS", ts=T0 - 60_000, status="bench", prev="starting")  # nba.com's blank "confirmed"
+    assert lineups_known(con, "26DEC04SASDAL", T0)
+    _starters(tmp_path, "SAS", n=2, ts=T0 - 30_000, status="starting", prev="bench")  # partial: not five
+    assert not lineups_known(con, "26DEC04SASDAL", T0)

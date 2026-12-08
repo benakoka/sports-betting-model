@@ -44,7 +44,7 @@ def read_news_status(con: sqlite3.Connection, game_dates: list[str]) -> pd.DataF
     try:
         q = f"""
             SELECT e.source, e.game_date, e.team, e.player, e.player_id, e.status, e.detail,
-                   e.detected_ms, e.kind, e.event_key, e.matchup
+                   e.detected_ms, e.kind, e.event_key, e.matchup, e.prev_status
             FROM news_events e
             JOIN (SELECT source, event_key, MAX(id) AS id FROM news_events
                   WHERE sport='nba' AND source IN ({','.join('?' * len(SOURCES))})
@@ -54,7 +54,7 @@ def read_news_status(con: sqlite3.Connection, game_dates: list[str]) -> pd.DataF
     except Exception as e:  # no news tables on this database
         log.warning("no injury/lineup news available: %s", e)
         return pd.DataFrame(columns=["source", "game_date", "team", "player", "player_id", "status",
-                                     "detail", "detected_ms", "kind", "event_key", "matchup"])
+                                     "detail", "detected_ms", "kind", "event_key", "matchup", "prev_status"])
     if df.empty:
         return df
     # injury report keys end in the team when the team column was too long; recover it
@@ -124,7 +124,7 @@ def team_availability(news: pd.DataFrame, games: pd.DataFrame, rosters: pd.DataF
                 a.statuses[aid] = r.status
                 if r.status in SITS:
                     a.sits.add(aid)
-            lu = nt[nt.source == "nba_lineups"]
+            lu = blank_fix(nt[nt.source == "nba_lineups"])
             for r in lu[lu.player.notna()].itertuples():
                 aid = _match(r.player, roster)
                 if aid is None:
@@ -144,6 +144,24 @@ def team_availability(news: pd.DataFrame, games: pd.DataFrame, rosters: pd.DataF
             if a.unmatched:
                 log.info("availability: unmatched names for team %s: %s", tid, ", ".join(a.unmatched))
     return out
+
+
+def blank_fix(lu: pd.DataFrame) -> pd.DataFrame:
+    """nba.com's switch from "expected" to "confirmed" first lists every
+    player on the bench, then posts the real starters ~30 min later (seen on
+    every game Dec 4-7). For a team whose latest rows have no starter, treat
+    the players just moved from starting to bench as still starting.
+    lu: latest nba_lineups rows (one per player) with status, prev_status, team."""
+    if lu.empty or "prev_status" not in lu:
+        return lu
+    lu = lu.copy()
+    for team, g in lu.groupby("team"):
+        if (g.status == "starting").any():
+            continue
+        back = g.index[(g.status == "bench") & (g.prev_status == "starting")]
+        if len(back) >= 5:
+            lu.loc[back, "status"] = "starting"
+    return lu
 
 
 def season_rosters(box: pd.DataFrame, seasons: int = 2) -> pd.DataFrame:
