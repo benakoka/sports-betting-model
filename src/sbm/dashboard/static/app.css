@@ -467,8 +467,7 @@ h2.fold.shut .caret { transform: rotate(-45deg); }
 .strip .live-s { color: var(--acc); font: 800 14px var(--font-d); letter-spacing: .05em; }
 @media (prefers-color-scheme: light) { .game .top .live + span, .board .mid .live + b { color: #ffb224; } }
 
-/* =====================================================================
-   v3 layouts: score bar, money hero, bet tickets, prop rings, game rows,
+/* ==============================================================   v3 layouts: score bar, money hero, bet tickets, prop rings, game rows,
    floating tab bar, team-color game header.
    ===================================================================== */
 h2 .hint { margin-left: 4px; font-size: 11px; letter-spacing: .02em; text-transform: none; font-weight: 500; color: var(--mut2); }
@@ -582,3 +581,10 @@ button.tk:active { transform: scale(.985); }
 .hnow span { color: var(--mut); margin-left: 6px; white-space: nowrap; }
 .hero2 .eq { height: 110px; }
 .hero2 .pill, .hero2 .btn.sm { flex: none; }
+/* refresh button beside the status pill */
+.hbtns { display: flex; align-items: center; gap: 8px; }
+.refresh { width: 36px; height: 36px; border-radius: 50%; background: var(--card); border: 1px solid var(--line); color: var(--ink); display: grid; place-items: center; flex: none; }
+.refresh svg { width: 18px; height: 18px; }
+.refresh.spin svg { animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.refresh { box-shadow: var(--hi); color: var(--ink2); transition: transform .18s var(--ease); } .refresh:active { transform: scale(.92); }

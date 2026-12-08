@@ -160,6 +160,55 @@ def outcome(con: sqlite3.Connection, p: dict) -> dict | None:
     return {"value": val, "line": line, "text": f"Had {_num(val)} {_SHORT.get(stat, stat)}{need}"}
 
 
+CALLS_FILE = "provisional_calls.json"  # what the app called from the box score, to check against Kalshi
+
+
+def final_call(con: sqlite3.Connection, p: dict, g: dict | None) -> bool | None:
+    """Did this open bet win, by the final score or box score? None until the game
+    is final or when we can't tell. Kalshi's settlement is still the real answer."""
+    if not g or g.get("state") != "final":
+        return None
+    yes = None
+    stat = prop_stat(p)
+    if stat is None:
+        team, sc = (p.get("team") or {}).get("code"), g.get("score") or {}
+        if not team or sc.get("away") is None or sc.get("home") is None or sc["away"] == sc["home"]:
+            return None
+        us, them = (sc["home"], sc["away"]) if team == g["home"]["team"]["code"] else (sc["away"], sc["home"])
+        yes = us > them
+    elif data.table_exists(con, "live_prop_progress"):
+        r = con.execute("SELECT current, line FROM live_prop_progress WHERE ticker=?", (p.get("ticker"),)).fetchone()
+        if r is None or r[0] is None:
+            return None
+        if stat in ("double_double", "triple_double"):
+            yes = bool(r[0])
+        elif r[1] is not None:
+            yes = r[0] >= r[1]
+    if yes is None:
+        return None
+    return (not yes) if (p.get("side") or "yes") == "no" else yes
+
+
+def _calls(data_dir: Path, update: dict | None = None) -> dict:
+    path = Path(data_dir) / CALLS_FILE
+    try:
+        calls = json.loads(path.read_text())
+    except (OSError, ValueError):
+        calls = {}
+    if update:
+        new = {k: v for k, v in update.items() if calls.get(k) != v}
+        if new:
+            calls.update(new)
+            calls = dict(list(calls.items())[-500:])
+            try:
+                tmp = path.with_suffix(".tmp3")
+                tmp.write_text(json.dumps(calls))
+                os.replace(tmp, path)
+            except OSError:
+                log.warning("couldn't save provisional calls")
+    return calls
+
+
 def view(con: sqlite3.Connection, data_dir: Path, games: list[dict] | None = None) -> dict:
     """Everything the Bets tab shows, in one payload."""
     acct = _account(con)
@@ -189,6 +238,38 @@ def view(con: sqlite3.Connection, data_dir: Path, games: list[dict] | None = Non
         p["value"] = round(mark * (p.get("count") or 0), 2) if mark is not None else None
         p["unrealized"] = round(p["value"] - cost - (p.get("fees") or 0), 2) if p["value"] is not None else None
         p["to_win"] = round((1 - (p.get("avg_price") or 0)) * (p.get("count") or 0), 2)
+
+    # Ben (Dec 7): once the final score / box score decides a bet, show it as settled
+    # and count it in the totals right away, marked "waiting for Kalshi". Display only:
+    # the bot keeps sizing on the cash Kalshi has actually paid.
+    prov, new_calls, adj = [], {}, 0.0
+    for p in list(open_):
+        try:
+            w = final_call(con, p, by_key.get(p.get("game_key") or ""))
+        except Exception:
+            log.exception("final call for %s failed", p.get("ticker"))
+            w = None
+        if w is None:
+            continue
+        n, fees = p.get("count") or 0, p.get("fees") or 0
+        payout = float(n) if w else 0.0
+        q = dict(p, status="settled", provisional=True, settle_value=1.0 if w else 0.0, payout=payout,
+                 pnl=round(payout - p["cost"] - fees, 6), closed_ms=p.get("mark_ms") or data.now_ms())
+        q["outcome"] = outcome(con, q)
+        prov.append(q)
+        open_.remove(p)
+        new_calls[str(p["id"])] = bool(w)
+        adj += payout - (p["value"] if p["value"] is not None else p["cost"])
+    calls = _calls(data_dir, new_calls)
+    mismatches = []
+    for p in done[:100]:
+        c = calls.get(str(p.get("id")))
+        if c is not None and p.get("status") == "settled" and p.get("settle_value") in (0, 1, 0.0, 1.0) \
+                and bool(p["settle_value"]) != c:
+            p["mismatch"] = True
+            if (p.get("closed_ms") or 0) > data.now_ms() - 86400_000:
+                mismatches.append(p)
+    done = sorted(prov, key=lambda x: -(x.get("closed_ms") or 0)) + done
 
     equity: list[list] = []
     if _cols(con, "paper_equity"):
@@ -249,13 +330,20 @@ def view(con: sqlite3.Connection, data_dir: Path, games: list[dict] | None = Non
     eq = round(cash + open_value + reserved, 2)
     if equity and acct.get("updated_ms") and equity[-1][0] >= (acct["updated_ms"] - 5 * 60_000):
         eq = equity[-1][1]
+    # Bets decided by the box score: count their payout now instead of their bid.
+    eq = round(eq + adj, 2)
+    if equity and adj:
+        equity[-1] = [equity[-1][0], round(equity[-1][1] + adj, 2)]
+    pending_pay = round(sum(p["payout"] for p in prov), 2)
+    cash = cash + pending_pay
     start = acct.get("start_cash") or 0
     wins = sum(1 for p in done if _won(p))
     losses = sum(1 for p in done if _lost(p))
     staked = sum((p.get("avg_price") or 0) * (p.get("count") or 0) for p in done)
     realized = acct.get("realized_pnl")
     if realized is None:
-        realized = round(sum(p.get("pnl") or 0 for p in done), 2)
+        realized = round(sum(p.get("pnl") or 0 for p in done if not p.get("provisional")), 2)
+    realized += sum(p["pnl"] for p in prov)
     settings = None
     try:
         settings = json.loads(acct.get("settings_json") or "null")
@@ -278,7 +366,8 @@ def view(con: sqlite3.Connection, data_dir: Path, games: list[dict] | None = Non
             "halt_reason": acct.get("halt_reason"), "activity": acct.get("activity"), "start_cash": start, "cash": round(cash, 2),
             "equity": eq, "pnl": round(eq - start, 2), "pnl_pct": round((eq - start) / start, 4) if start else None,
             "realized_pnl": round(realized, 2), "fees_paid": round(acct.get("fees_paid") or 0, 2),
-            "open_value": round(open_value, 2), "reserved": reserved, "created_ms": acct.get("created_ms"),
+            "open_value": round(open_value, 2), "reserved": reserved, "pending_pay": pending_pay,
+            "mismatches": [{"title": m.get("title"), "ticker": m.get("ticker")} for m in mismatches], "created_ms": acct.get("created_ms"),
             "updated_ms": acct.get("updated_ms"), "settings": settings,
         },
         "stats": {
@@ -297,10 +386,13 @@ def alerts(v: dict, now: int) -> list[dict]:
     a = v.get("account") if v.get("exists") else None
     if not a or a["status"] != "running" or not a.get("updated_ms"):
         return []
+    out = [{"level": "warn", "text": f"Kalshi settled {m['title'] or m['ticker']} differently from the box score "
+                                     "the app used. The Settled list now shows Kalshi's result."}
+           for m in a.get("mismatches") or []]
     mins = (now - a["updated_ms"]) / 60_000
     if mins > 10:
-        return [{"level": "warn", "text": f"Paper bot hasn't updated in {mins:.0f} min."}]
-    return []
+        out.append({"level": "warn", "text": f"Paper bot hasn't updated in {mins:.0f} min."})
+    return out
 
 
 def _won(p: dict) -> bool:

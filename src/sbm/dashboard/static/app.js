@@ -192,8 +192,10 @@ function moneyHero(pp) {
 // A bet as a ticket: colored edge for how it's going, title, one-line status with a thin bar, money on the right.
 function ticket(b) {
   const bet = betCost(b), win = (b.count || 0) - bet, t = trackInfo(b);
-  const tn = t ? t.tn : "idle";
-  const line = t ? `${t.fin ? "Final" : `<span class="clk sm">${esc(t.when)}</span>`} ${t.txt}` : betWhen(b);
+  const fc = finalCall(b);
+  const tn = fc != null ? (fc ? "good" : "bad") : t ? t.tn : "idle";
+  let line = t ? `${t.fin ? "Final" : `<span class="clk sm">${esc(t.when)}</span>`} ${t.txt}` : betWhen(b);
+  if (fc != null) line = `<span class="st ${fc ? "good" : "bad"}">${fc ? "Won" : "Lost"}</span> ${fc ? `Kalshi pays ${usd(b.count || 0)} in a few minutes` : "Kalshi closes it in a few minutes"}`;
   const bar = t && t.pct != null ? `<div class="tk-bar"><i style="width:${Math.max(3, Math.min(100, t.pct))}%"></i></div>` : "";
   const pend = b.pending === "sell" ? `<div class="d sm">Cashing out…</div>` : "";
   return `<button class="tk ${tn}" data-pos="${esc(b.id)}">${betPic(b, 42)}<div class="tk-m"><div class="t">${esc(betTitle(b))}</div><div class="d">${line}</div>${bar}${pend}</div>
@@ -207,9 +209,9 @@ function waitTicket(o) {
 }
 function doneTicket(b) {
   const sv = b.settle_value, won = sv != null ? sv >= 1 : (b.pnl || 0) > 0, lost = sv != null ? sv <= 0 : (b.pnl || 0) < 0;
-  const tag = b.status === "closed" ? "Sold" : won ? "Won" : lost ? "Lost" : sv != null ? `Paid ${cents(sv)}` : "Push";
+  const tag = b.provisional ? (won ? `Won · waiting for Kalshi to pay ${usd(b.payout)}` : "Lost · waiting for Kalshi to confirm") : b.status === "closed" ? "Sold" : won ? "Won" : lost ? "Lost" : sv != null ? `Paid ${cents(sv)}` : "Push";
   return `<div class="tk ${b.status === "closed" ? "idle" : won ? "good" : lost ? "bad" : "idle"}">${betPic(b, 42)}<div class="tk-m"><div class="t">${esc(betTitle(b))}</div>
-    <div class="d">${b.outcome ? `<span class="had">${esc(b.outcome.text)}</span> · ` : ""}${tag} · bet ${usd(betCost(b))}</div></div>
+    <div class="d">${b.outcome ? `<span class="had">${esc(b.outcome.text)}</span> · ` : ""}${tag} · bet ${usd(betCost(b))}</div>${b.mismatch ? `<div class="d" style="color:var(--warn)">Kalshi's result differs from the box score the app first used.</div>` : ""}</div>
     <div class="tk-r"><b class="num ${tone(b.pnl)}">${susd(b.pnl)}</b></div></div>`;
 }
 // Ring around a player photo showing how close a prop is to hitting.
@@ -367,12 +369,29 @@ function trackInfo(b) {
   if (!fin && pace != null && tn !== "good" && tn !== "bad") txt += ` · on pace for ${Math.round(pace)}`;
   return row(tn, txt, cur / line * 100, cur, line);
 }
+// Once the game is final: did this bet win by the final score / box score? (null = can't tell)
+// Kalshi pays a few minutes later; the money only moves then.
+function finalCall(b) {
+  const g = (S.d.games || []).find((x) => x.key === b.game_key);
+  if (!g || g.state !== "final") return null;
+  const no = (b.side || "yes") === "no", tk = b.ticker || "";
+  let yes = null;
+  if (tk.startsWith("KXNBAGAME-")) {
+    const code = tk.split("-").pop(), ours = g.home.team.code === code ? "home" : "away", them = ours === "home" ? "away" : "home";
+    if (g.score && g.score[ours] != null && g.score[them] != null && g.score[ours] !== g.score[them]) yes = g.score[ours] > g.score[them];
+  } else {
+    const p = (S.d.props || []).find((x) => x.ticker === tk);
+    if (p && p.current != null) yes = p.stat.endsWith("double") ? !!p.current : p.line != null ? p.current >= p.line : null;
+  }
+  return yes == null ? null : no ? !yes : yes;
+}
 function openBet(b, inGame = false) {
   const bet = betCost(b), win = (b.count || 0) - bet;
   const now = b.value != null ? ` · worth ${usd(b.value)} now` : "";
   const pend = b.pending === "sell" ? " · cashing out…" : "";
   return `<button class="bet" data-pos="${esc(b.id)}">${betPic(b)}<div class="what">
-      <div class="t">${esc(betTitle(b))}</div>
+      <div class="t">${esc(betTitle(b))}${(() => { const w = finalCall(b); return w == null ? "" : ` <span class="st ${w ? "good" : "bad"}">${w ? "Won" : "Lost"}</span>`; })()}</div>
+      ${finalCall(b) != null ? `<div class="d sm">${finalCall(b) ? `Won by the final ${(b.ticker || "").startsWith("KXNBAGAME-") ? "score" : "box score"}. Waiting for Kalshi to pay ${usd(b.count || 0)} (usually a few minutes).` : "Lost by the final score. Kalshi will close it out in a few minutes."}</div>` : ""}
       ${money(bet, win)}
       ${tracker(b) || `<div class="d">${betWhen(b)}</div>`}
       <div class="d sm">${esc((b.side || "yes").toUpperCase())} · ${b.count} at ${cents(b.avg_price)}${b.model_p != null ? ` · model ${pc(b.model_p)}` : ""}${now}${pend}</div></div><i class="chev">›</i></button>`;
@@ -380,9 +399,11 @@ function openBet(b, inGame = false) {
 function doneBet(b) {
   // Kalshi's result decides Won/Lost (settle_value is what our side paid per contract).
   const sv = b.settle_value, won = sv != null ? sv >= 1 : (b.pnl || 0) > 0, lost = sv != null ? sv <= 0 : (b.pnl || 0) < 0;
-  const tag = b.status === "closed" ? `<span class="st">Sold</span>` : won ? `<span class="st good">Won</span>` : lost ? `<span class="st bad">Lost</span>` : sv != null ? `<span class="st">Paid ${cents(sv)}</span>` : `<span class="st">Push</span>`;
+  const tag = b.provisional ? `<span class="st ${won ? "good" : "bad"}">${won ? "Won" : "Lost"}</span>` : b.status === "closed" ? `<span class="st">Sold</span>` : won ? `<span class="st good">Won</span>` : lost ? `<span class="st bad">Lost</span>` : sv != null ? `<span class="st">Paid ${cents(sv)}</span>` : `<span class="st">Push</span>`;
   return `<div class="bet">${betPic(b, 40)}<div class="what"><div class="t">${esc(betTitle(b))} ${tag}</div>
       ${b.outcome ? `<div class="d had">${esc(b.outcome.text)}</div>` : ""}
+      ${b.provisional ? `<div class="d sm">${won ? `Waiting for Kalshi to pay ${usd(b.payout)}` : "Waiting for Kalshi to confirm"}</div>` : ""}
+      ${b.mismatch ? `<div class="d sm" style="color:var(--warn)">Kalshi's result differs from the box score the app first used.</div>` : ""}
       <div class="d">Bet ${usd(betCost(b))}${b.closed_ms ? ` · ${ago(b.closed_ms)}` : ""}</div></div>
     <div class="amt"><b class="num ${tone(b.pnl)}">${susd(b.pnl)}</b></div></div>`;
 }
@@ -977,6 +998,12 @@ function goTab(t) {
 }
 document.querySelectorAll("nav button").forEach((b) => b.onclick = () => goTab(b.dataset.t));
 document.getElementById("sysBtn").onclick = () => S.d && openSheet("system");
+// Manual refresh: reload everything now (and the open game's plays).
+document.getElementById("refreshBtn").onclick = async (e) => {
+  const btn = e.currentTarget; if (btn.classList.contains("spin")) return;
+  btn.classList.add("spin");
+  try { await load(); if (S.sheet === "game" && S.openGame) await loadDetail(S.openGame); } finally { setTimeout(() => btn.classList.remove("spin"), 400); }
+};
 document.addEventListener("click", (e) => {
   const pop = document.getElementById("pop");
   if (pop && e.target.closest("#pop")) {

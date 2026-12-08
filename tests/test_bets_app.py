@@ -71,3 +71,35 @@ def test_settled_game_bet_shows_final_score(tmp_path):
     p = {"ticker": HOME, "market_kind": "game", "side": "yes", "game_key": KEY,
          "team": {"code": "DAL", "name": "Mavericks"}, "score": {"away": 101, "home": 110}}
     assert dash_paper.outcome(con, p)["text"] == "Final 110–101 · Mavericks won by 9"
+
+
+def test_final_box_score_settles_on_screen_before_kalshi_pays(tmp_path, monkeypatch):
+    """Ben (Dec 7): once the game is final, show the bet as won/lost and count it,
+    marked as waiting for Kalshi; the engine's cash is untouched."""
+    from test_lifecycle import TIP
+    con = _db(tmp_path)
+    con.executescript(live_store.SCHEMA)
+    eng = PaperEngine(con, DbMarketData(con), EngineConfig(strategies=("game_model",), rules=MECH_RULES))
+    eng.step(T0)
+    p = con.execute("SELECT * FROM paper_positions").fetchone()  # DAL YES
+    cash0 = con.execute("SELECT cash FROM paper_accounts").fetchone()[0]
+    t_end = TIP + 3 * 3600_000
+    _live(con, "closed", t_end, away=101, home=110, period=4, clock="0:00", final_ms=t_end)
+    con.commit()
+    monkeypatch.setattr(dash_data, "now_ms", lambda: t_end + 60_000)
+    app = App(tmp_path / "db.sqlite3", sample_growth=False)
+    v = json.loads(json.dumps(app.route("/api/app", {}), default=str))["paper"]
+    assert v["open"] == [] and v["settled"][0]["provisional"] and v["settled"][0]["settle_value"] == 1
+    assert v["account"]["cash"] == pytest.approx(cash0 + p["count"], abs=0.01)
+    assert v["stats"]["wins"] == 1
+    assert con.execute("SELECT status FROM paper_positions").fetchone()[0] == "open"  # engine untouched
+    # Kalshi says NO (say a scoring change): the real result replaces ours and is flagged.
+    con.execute("INSERT INTO lifecycle (venue, ticker, ts_ms, event_type, raw_json) VALUES"
+                " ('kalshi',?,?,'determined',?)", (HOME, t_end + 70_000, json.dumps({"result": "no"})))
+    eng.step(t_end + 120_000)
+    con.commit()
+    monkeypatch.setattr(dash_data, "now_ms", lambda: t_end + 130_000)
+    out = json.loads(json.dumps(app.route("/api/app", {}), default=str))
+    s = out["paper"]["settled"][0]
+    assert not s.get("provisional") and s["settle_value"] == 0 and s["mismatch"]
+    assert any("differently" in a["text"] for a in out["health"]["alerts"])
