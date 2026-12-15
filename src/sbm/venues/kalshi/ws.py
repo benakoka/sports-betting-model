@@ -14,6 +14,12 @@ means we missed a change for some market, so we ask for fresh snapshots of
 every subscribed market (`update_subscription` with `get_snapshot`). On
 disconnect we reconnect with backoff and re-subscribe, which also re-sends
 snapshots.
+
+Kalshi can also drop just the order book subscription (e.g. "subscription
+buffer overflow" on a busy night) while trades and tickers keep flowing on
+the same connection. Every trade takes liquidity off the book, so many trades
+with no book message at all means the book feed is dead: we then reconnect,
+which re-subscribes everything and re-sends full snapshots.
 """
 
 from __future__ import annotations
@@ -22,6 +28,7 @@ import asyncio
 import itertools
 import json
 import logging
+import time
 from collections.abc import AsyncIterator
 
 import websockets
@@ -34,6 +41,9 @@ log = logging.getLogger(__name__)
 
 WS_PATH = "/trade-api/ws/v2"
 MARKET_CHANNELS = ("orderbook_delta", "trade", "ticker")
+# Book feed counts as dead after this many trades and this long with no book message.
+STALL_TRADES = 20
+STALL_SECONDS = 120.0
 
 
 class KalshiStream(MarketStream):
@@ -48,6 +58,9 @@ class KalshiStream(MarketStream):
         self._closed = False
         self.reconnects = 0
         self.gaps = 0
+        self.book_stalls = 0
+        self._book_seen = time.monotonic()
+        self._trades_since_book = 0
 
     # -- control ------------------------------------------------------------
 
@@ -59,6 +72,8 @@ class KalshiStream(MarketStream):
     async def _subscribe_all(self) -> None:
         self._sids.clear()
         self._last_seq.clear()
+        self._book_seen = time.monotonic()
+        self._trades_since_book = 0
         if self.tickers:
             for channel in MARKET_CHANNELS:
                 params = {"channels": [channel], "market_tickers": sorted(self.tickers)}
@@ -109,6 +124,11 @@ class KalshiStream(MarketStream):
                 {"sids": [sid], "market_tickers": sorted(self.tickers), "action": "get_snapshot"},
             )
 
+    def book_stalled(self, now: float | None = None) -> bool:
+        """Trades keep arriving but the order book feed has gone silent."""
+        now = time.monotonic() if now is None else now
+        return self._trades_since_book >= STALL_TRADES and now - self._book_seen >= STALL_SECONDS
+
     async def close(self) -> None:
         self._closed = True
         if self._ws is not None:
@@ -134,6 +154,13 @@ class KalshiStream(MarketStream):
                     async for raw in ws:
                         for event in await self._handle(json.loads(raw)):
                             yield event
+                        if self.book_stalled():
+                            self.book_stalls += 1
+                            self.reconnects += 1
+                            log.warning("Order book feed silent for %.0fs over %d trades; reconnecting",
+                                        time.monotonic() - self._book_seen, self._trades_since_book)
+                            await ws.close()
+                            break
             except (websockets.ConnectionClosed, OSError, websockets.InvalidStatus) as exc:
                 if self._closed:
                     break
@@ -154,6 +181,15 @@ class KalshiStream(MarketStream):
         if mtype == "error":
             log.error("Kalshi websocket error: %s", env.get("msg"))
             return []
+        if mtype == "unsubscribed" and env.get("sid") is not None and env.get("sid") == self._sids.get("orderbook_delta"):
+            # Kalshi ended the book subscription on its own: subscribe again (fresh snapshots).
+            log.warning("Kalshi ended the order book subscription; subscribing again")
+            self._sids.pop("orderbook_delta", None)
+            self._last_seq.pop(env["sid"], None)
+            if self.tickers:
+                await self._send("subscribe", {"channels": ["orderbook_delta"], "market_tickers": sorted(self.tickers),
+                                               "use_yes_price": False})
+            return []
         # "ok" replies to update_subscription can carry a seq too, so track
         # sequence numbers before discarding control messages.
         sid, seq = env.get("sid"), env.get("seq")
@@ -167,11 +203,15 @@ class KalshiStream(MarketStream):
 
         if mtype in ("ok", "unsubscribed", None):
             return []
+        if mtype in ("orderbook_snapshot", "orderbook_delta"):
+            self._book_seen = time.monotonic()
+            self._trades_since_book = 0
         if mtype == "orderbook_snapshot":
             return [parse.ws_snapshot(env)]
         if mtype == "orderbook_delta":
             return [parse.ws_delta(env)]
         if mtype == "trade":
+            self._trades_since_book += 1
             return [parse.ws_trade(env)]
         if mtype == "ticker":
             return [parse.ws_ticker(env)]

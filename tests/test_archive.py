@@ -199,3 +199,31 @@ def test_failed_cleanup_alerts(db):
     w.close()
     con = data.connect_ro(db)
     assert any("cleanup failed" in a["text"] for a in data.health(con, db, None)["alerts"])
+
+
+def test_archives_rows_after_ids_restart(db):
+    # Night 1 archives and prunes everything old; then the table is emptied
+    # (e.g. a long stream outage) and SQLite starts ids at 1 again.
+    archive.run(settings(db, prune=True, hot=0))
+    con = sqlite3.connect(db)
+    con.execute("DELETE FROM book_deltas")
+    old_max = con.execute("SELECT MAX(max_id) FROM archive_files WHERE table_name='book_deltas'").fetchone()[0]
+    now = archive.now_ms()
+    for i in range(50):
+        con.execute("INSERT INTO book_deltas (venue, ticker, ts_ms, seq, side, price, delta)"
+                    " VALUES ('kalshi', 'T1', ?, ?, 'yes', 0.5, 1)", (now - 2 * DAY + i * 1000, i))
+    con.commit()
+    assert con.execute("SELECT MAX(id) FROM book_deltas").fetchone()[0] < old_max
+    con.close()
+    out = archive.run(settings(db, prune=True, hot=0))
+    assert out["tables"]["book_deltas"]["rows_archived"] == 50
+    assert out["tables"]["book_deltas"]["rows_pruned"] == 50
+    assert count(db, "book_deltas") == 0
+
+
+def test_unpruned_files_still_mark_progress(db):
+    first = archive.run(settings(db))  # pruning off: rows stay, files stay unpruned
+    again = archive.run(settings(db))
+    for t in archive.TABLES:
+        assert first["tables"][t]["rows_archived"] > 0
+        assert again["tables"][t]["rows_archived"] == 0

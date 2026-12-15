@@ -144,3 +144,116 @@ async def test_ws_add_markets_uses_update_subscription():
     await stream.add_markets({"A", "C"})
     assert [c["params"]["market_tickers"] for c in stream._ws.sent] == [["C"]] * 3
     assert all(c["params"]["action"] == "add_markets" for c in stream._ws.sent)
+
+
+def _trade(i):
+    return {"type": "trade", "sid": 2, "msg": {"trade_id": f"t{i}", "market_ticker": "A", "yes_price_dollars": "0.5000",
+                                               "count_fp": "1.00", "taker_side": "yes", "ts": 1765000000}}
+
+
+async def test_ws_book_stall_detected_when_trades_flow_without_book():
+    import time as _t
+
+    from sbm.venues.kalshi import ws as wsmod
+
+    stream = KalshiStream("wss://x", signer=None, tickers={"A"})  # type: ignore[arg-type]
+    stream._ws = FakeWS()
+    await stream._handle({"type": "subscribed", "msg": {"channel": "orderbook_delta", "sid": 1}})
+    for i in range(wsmod.STALL_TRADES):
+        await stream._handle(_trade(i))
+    now = _t.monotonic()
+    assert not stream.book_stalled(now)  # many trades, but not long enough yet
+    assert stream.book_stalled(now + wsmod.STALL_SECONDS + 1)
+    base = {"market_ticker": "A", "price_dollars": "0.5000", "delta_fp": "1.00", "side": "yes"}
+    await stream._handle({"type": "orderbook_delta", "sid": 1, "seq": 1, "msg": base})
+    assert not stream.book_stalled(now + wsmod.STALL_SECONDS + 1)  # a book message resets it
+
+
+async def test_ws_quiet_market_is_not_a_stall():
+    import time as _t
+
+    from sbm.venues.kalshi import ws as wsmod
+
+    stream = KalshiStream("wss://x", signer=None, tickers={"A"})  # type: ignore[arg-type]
+    for i in range(3):
+        await stream._handle(_trade(i))
+    assert not stream.book_stalled(_t.monotonic() + 10 * wsmod.STALL_SECONDS)
+
+
+async def test_ws_resubscribes_book_when_kalshi_unsubscribes_it():
+    stream = KalshiStream("wss://x", signer=None, tickers={"B", "A"})  # type: ignore[arg-type]
+    stream._ws = FakeWS()
+    await stream._handle({"type": "subscribed", "msg": {"channel": "orderbook_delta", "sid": 4}})
+    await stream._handle({"type": "subscribed", "msg": {"channel": "trade", "sid": 5}})
+    await stream._handle({"type": "unsubscribed", "sid": 5})
+    assert stream._ws.sent == []  # only the book subscription is watched
+    await stream._handle({"type": "unsubscribed", "sid": 4})
+    cmd = stream._ws.sent[-1]
+    assert cmd["cmd"] == "subscribe"
+    assert cmd["params"] == {"channels": ["orderbook_delta"], "market_tickers": ["A", "B"], "use_yes_price": False}
+    assert "orderbook_delta" not in stream._sids
+
+
+class _ScriptedWS:
+    """Plays messages, then records whether the client closed it."""
+
+    def __init__(self, msgs):
+        self.msgs = [json.dumps(m) for m in msgs]
+        self.sent = []
+        self.closed = False
+
+    async def send(self, data):
+        self.sent.append(json.loads(data))
+
+    async def close(self):
+        self.closed = True
+
+    def __aiter__(self):
+        return self._gen()
+
+    async def _gen(self):
+        for m in self.msgs:
+            if self.closed:
+                return
+            yield m
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *a):
+        return False
+
+
+async def test_ws_reconnects_when_book_feed_dies(monkeypatch):
+    from sbm.venues.kalshi import ws as wsmod
+
+    class Signer:
+        def headers(self, method, path):
+            return {}
+
+    conns = []
+
+    def fake_connect(*a, **k):
+        msgs = [{"type": "subscribed", "msg": {"channel": "orderbook_delta", "sid": 1}}]
+        msgs += [_trade(i) for i in range(wsmod.STALL_TRADES + 5)]
+        conns.append(_ScriptedWS(msgs))
+        return conns[-1]
+
+    monkeypatch.setattr(wsmod.websockets, "connect", fake_connect)
+    monkeypatch.setattr(wsmod, "STALL_SECONDS", 0.0)
+
+    async def no_sleep(_):
+        return None
+
+    monkeypatch.setattr(wsmod.asyncio, "sleep", no_sleep)
+    stream = KalshiStream("wss://x", signer=Signer(), tickers={"A"})  # type: ignore[arg-type]
+    seen = 0
+    async for _ in stream:
+        seen += 1
+        if len(conns) == 2:
+            await stream.close()
+            break
+    assert stream.book_stalls >= 1 and stream.reconnects >= 1
+    assert conns[0].closed
+    # stopped reading the dead connection right away (+1: first event of the new one)
+    assert seen == wsmod.STALL_TRADES + 1
