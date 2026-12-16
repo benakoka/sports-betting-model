@@ -134,7 +134,8 @@ class Collector:
     def write_status(self) -> None:
         extra = {}
         if self.stream is not None:
-            extra = {"ws_reconnects": self.stream.reconnects, "ws_seq_gaps": self.stream.gaps}
+            extra = {"ws_reconnects": self.stream.reconnects, "ws_seq_gaps": self.stream.gaps,
+                     "ws_book_stalls": getattr(self.stream, "book_stalls", 0)}
         self.store.set_status(
             venue=self.venue.name,
             mode=self.mode,

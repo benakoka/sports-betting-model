@@ -154,6 +154,27 @@ def boundary_id(con: sqlite3.Connection, table: str, cutoff: int) -> int | None:
     return lo
 
 
+def resume_id(con: sqlite3.Connection, table: str) -> int:
+    """First id that still needs archiving.
+
+    Not simply "after the highest archived id": once every row has been
+    pruned, SQLite hands out ids from 1 again (no AUTOINCREMENT), so new rows
+    can sit below ids archived long ago. Only files whose rows are still in
+    the table (archived, not yet pruned) mark ids as done; a file counts only
+    if its last row is still there with the same timestamp, so a reused id
+    never hides new rows."""
+    first = con.execute(f"SELECT MIN(id) FROM {table}").fetchone()[0]
+    if first is None:
+        return 0
+    for max_id, max_ts in con.execute(
+            "SELECT max_id, max_ts_ms FROM archive_files WHERE table_name=? AND pruned_ms IS NULL"
+            " ORDER BY max_id DESC", (table,)).fetchall():
+        row = con.execute(f"SELECT ts_ms FROM {table} WHERE id=?", (max_id,)).fetchone()
+        if row is not None and row[0] == max_ts:
+            return max(max_id + 1, first)
+    return first
+
+
 def _arrow_table(rows: list[tuple], cols: list[tuple[str, str]]):
     import pyarrow as pa
 
@@ -291,9 +312,7 @@ def run(s: ArchiveSettings, tables: list[str] | None = None, dry_run: bool = Fal
                 continue
             cut = cutoff_ms(s.hot_days[table], now)
             bound = boundary_id(con, table, cut)
-            last = con.execute("SELECT MAX(max_id) FROM archive_files WHERE table_name=?", (table,)).fetchone()[0]
-            first = con.execute(f"SELECT MIN(id) FROM {table}").fetchone()[0]
-            start = max((last or 0) + 1, first or 0)
+            start = resume_id(con, table)
             t = {"cutoff": datetime.fromtimestamp(cut / 1000, PT).isoformat(), "from_id": start,
                  "to_id": (bound - 1) if bound else None, "files": 0, "rows_archived": 0, "rows_pruned": 0}
             summary["tables"][table] = t
