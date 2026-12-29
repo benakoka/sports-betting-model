@@ -382,3 +382,31 @@ def test_confirmed_blank_lineup_keeps_the_expected_five(tmp_path):
     assert lineups_known(con, "26DEC04SASDAL", T0)
     _starters(tmp_path, "SAS", n=2, ts=T0 - 30_000, status="starting", prev="bench")  # partial: not five
     assert not lineups_known(con, "26DEC04SASDAL", T0)
+
+
+def _ws_snap(con, t, ts, seq, yes, no):
+    con.execute("INSERT INTO book_snapshots (venue, ticker, ts_ms, source, seq, best_yes_bid, best_yes_ask,"
+                " yes_bids_json, no_bids_json) VALUES ('kalshi',?,?,'ws_book',?,?,?,?,?)",
+                (t, ts, seq, yes[0][0], round(1 - no[0][0], 2), json.dumps(yes), json.dumps(no)))
+
+
+def _trade(con, t, ts):
+    con.execute("INSERT INTO trades (venue, ticker, ts_ms, trade_id, yes_price, count, taker_side)"
+                " VALUES ('kalshi',?,?,?,0.31,5,'yes')", (t, ts, f"tr{ts}"))
+
+
+def test_frozen_ws_book_is_not_trusted(tmp_path):
+    con = _db(tmp_path)
+    t = "KXNBAPTS-FROZEN-1"
+    # Real update at T0 (seq 7), then the logger re-saves it every minute with the same seq.
+    for i in range(6):
+        _ws_snap(con, t, T0 + i * 60_000, 7, [[0.30, 50]], [[0.68, 50]])
+    md = DbMarketData(con)
+    md.now_ms = T0 + 5 * 60_000 + 1000
+    assert md.book(t) is not None  # quiet market, no trades: fine
+    _trade(con, t, T0 + 3 * 60_000)  # it traded, but the book never moved: feed is frozen
+    assert md.book(t) is None
+    # A new subscription brings a real update: trusted again.
+    _ws_snap(con, t, T0 + 6 * 60_000, 1, [[0.31, 40]], [[0.68, 50]])
+    md.now_ms = T0 + 6 * 60_000 + 1000
+    assert md.book(t) is not None
