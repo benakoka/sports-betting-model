@@ -463,15 +463,36 @@ def _latest_prop_predictions(con: sqlite3.Connection, sport: str, now: int) -> d
     cols = columns(con, "prop_predictions")
     if not {"kalshi_ticker", "created_ms"} <= cols:
         return {}
-    sport_clause = "WHERE sport=?" if "sport" in cols else ""
-    params: tuple = (sport,) if sport_clause else ()
-    rows = con.execute(
-        f"""SELECT p.* FROM prop_predictions p
-            JOIN (SELECT kalshi_ticker, MAX(created_ms) AS m FROM prop_predictions {sport_clause}
-                  GROUP BY kalshi_ticker) x
-              ON p.kalshi_ticker = x.kalshi_ticker AND p.created_ms = x.m""",
-        params,
-    ).fetchall()
+    if {"sport", "tip_ms"} <= cols:
+        # The table keeps every prediction run ever made (~900k rows by late
+        # Dec 2026) and scanning it all took 75 s on the server. Only games from
+        # the last day on show in the app, so read just those, via the tip index.
+        idx = con.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_prop_pred_tip'"
+                          " AND tbl_name='prop_predictions'").fetchone()
+        hint = " INDEXED BY idx_prop_pred_tip" if idx else ""
+        cut = now - 24 * 3_600_000
+        rows = con.execute(
+            f"""SELECT p.* FROM prop_predictions p
+                JOIN (SELECT kalshi_ticker, MAX(created_ms) AS m FROM (
+                        SELECT kalshi_ticker, created_ms FROM prop_predictions{hint}
+                         WHERE sport=? AND tip_ms >= ?
+                        UNION ALL
+                        SELECT kalshi_ticker, created_ms FROM prop_predictions{hint}
+                         WHERE sport=? AND tip_ms IS NULL)
+                      GROUP BY kalshi_ticker) x
+                  ON p.sport = ? AND p.kalshi_ticker = x.kalshi_ticker AND p.created_ms = x.m""",
+            (sport, cut, sport, sport),
+        ).fetchall()
+    else:
+        sport_clause = "WHERE sport=?" if "sport" in cols else ""
+        params: tuple = (sport,) if sport_clause else ()
+        rows = con.execute(
+            f"""SELECT p.* FROM prop_predictions p
+                JOIN (SELECT kalshi_ticker, MAX(created_ms) AS m FROM prop_predictions {sport_clause}
+                      GROUP BY kalshi_ticker) x
+                  ON p.kalshi_ticker = x.kalshi_ticker AND p.created_ms = x.m""",
+            params,
+        ).fetchall()
     out = {}
     for r in rows:
         d = {k: r[k] for k in r.keys() if not k.endswith("_json")}
