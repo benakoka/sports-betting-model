@@ -32,6 +32,11 @@ log = logging.getLogger(__name__)
 
 KALSHI_REST = "https://external-api.kalshi.com/trade-api/v2"
 STALE_BOOK_MS = 10 * 60 * 1000  # no snapshot or delta in 10 min: don't trust the book
+# Websocket books: the logger re-saves a quiet book every minute (same seq, fresh
+# ts_ms), so a frozen feed still looks fresh. A trade always moves the book, so a
+# trade printed this long after the book's last real change means it's frozen.
+FROZEN_BOOK_MS = 2 * 60 * 1000
+FROZEN_GRACE_MS = 30 * 1000
 
 
 @dataclass
@@ -139,6 +144,16 @@ class DbMarketData:
             last = d_ts
         if self.now_ms - last > STALE_BOOK_MS and self._has_recent_trades(ticker, last):
             return None  # the book stopped updating while the market kept trading
+        if seq is not None:
+            real = last
+            if last == ts:  # no deltas since the snapshot: find when this seq first appeared
+                row = self.con.execute(
+                    "SELECT MIN(ts_ms) FROM book_snapshots WHERE venue=? AND ticker=? AND seq=?"
+                    " AND ts_ms>=? AND ts_ms<=?",
+                    (self.venue, ticker, seq, ts - 86_400_000, ts)).fetchone()
+                real = row[0] if row and row[0] is not None else ts
+            if self.now_ms - real > FROZEN_BOOK_MS and self._has_recent_trades(ticker, real + FROZEN_GRACE_MS):
+                return None  # checkpoints of a frozen websocket book; the market traded since
         return Book(ticker, last, _sorted_desc(yes.items()), _sorted_desc(no.items()))
 
     def _has_recent_trades(self, ticker: str, since_ms: int) -> bool:
