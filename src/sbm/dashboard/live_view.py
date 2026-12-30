@@ -245,7 +245,14 @@ def props(con: sqlite3.Connection, prices: PropPrices | None, sport: str = "nba"
     current stat) and from Kalshi's prop markets (with prices)."""
     rows: dict[str, dict] = {}
     if data.table_exists(con, "live_prop_progress"):
-        for r in con.execute("SELECT * FROM live_prop_progress"):
+        # Only games from the last day and a half: the view joins every prop line
+        # ever listed (26k+ by late Dec 2026), which took ~6 s on the server.
+        sql, args = "SELECT * FROM live_prop_progress", ()
+        if data.table_exists(con, "live_games"):
+            sql += (" WHERE game_key IN (SELECT game_key FROM live_games WHERE start_ms >= ?"
+                    " OR start_ms IS NULL)")
+            args = (data.now_ms() - 36 * 3_600_000,)
+        for r in con.execute(sql, args):
             d = dict(r)
             rows[d["ticker"]] = d
     priced = prices.markets if prices else {}

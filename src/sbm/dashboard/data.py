@@ -472,15 +472,17 @@ def _latest_prop_predictions(con: sqlite3.Connection, sport: str, now: int) -> d
         hint = " INDEXED BY idx_prop_pred_tip" if idx else ""
         cut = now - 24 * 3_600_000
         rows = con.execute(
-            f"""SELECT p.* FROM prop_predictions p
-                JOIN (SELECT kalshi_ticker, MAX(created_ms) AS m FROM (
+            # CROSS JOIN keeps x (the few recent tickers) as the outer loop, so each
+            # one is a single lookup in idx_prop_pred instead of a walk over p.
+            f"""SELECT p.* FROM (SELECT kalshi_ticker, MAX(created_ms) AS m FROM (
                         SELECT kalshi_ticker, created_ms FROM prop_predictions{hint}
                          WHERE sport=? AND tip_ms >= ?
                         UNION ALL
                         SELECT kalshi_ticker, created_ms FROM prop_predictions{hint}
                          WHERE sport=? AND tip_ms IS NULL)
                       GROUP BY kalshi_ticker) x
-                  ON p.sport = ? AND p.kalshi_ticker = x.kalshi_ticker AND p.created_ms = x.m""",
+                CROSS JOIN prop_predictions p
+                WHERE p.sport = ? AND p.kalshi_ticker = x.kalshi_ticker AND p.created_ms = x.m""",
             (sport, cut, sport, sport),
         ).fetchall()
     else:
