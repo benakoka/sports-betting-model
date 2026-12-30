@@ -227,3 +227,24 @@ def test_unpruned_files_still_mark_progress(db):
     for t in archive.TABLES:
         assert first["tables"][t]["rows_archived"] > 0
         assert again["tables"][t]["rows_archived"] == 0
+
+
+def test_prune_resumes_after_cut_off_prune(db):
+    archive.run(settings(db))
+    con = sqlite3.connect(db)
+    f, a, b = con.execute("SELECT file, min_id, max_id FROM archive_files WHERE table_name='top_of_book'"
+                          " ORDER BY min_id").fetchone()
+    # An earlier prune was killed halfway through this file.
+    con.execute("DELETE FROM top_of_book WHERE id >= ? AND id < ?", (a, a + (b - a) // 2))
+    con.commit()
+    left = con.execute("SELECT COUNT(*) FROM top_of_book WHERE id BETWEEN ? AND ?", (a, b)).fetchone()[0]
+    con.execute("UPDATE top_of_book SET yes_bid=0.99 WHERE id=?", (b,))  # and one row doesn't match
+    con.commit()
+    with pytest.raises(ValueError):
+        archive.run(settings(db, prune=True), tables=["top_of_book"])
+    con.execute("UPDATE top_of_book SET yes_bid=0.4 WHERE id=?", (b,))
+    con.commit()
+    con.close()
+    out = archive.run(settings(db, prune=True), tables=["top_of_book"])
+    assert out["tables"]["top_of_book"]["rows_pruned"] >= left
+    assert count(db, "top_of_book", f"id BETWEEN {a} AND {b}") == 0

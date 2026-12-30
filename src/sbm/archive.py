@@ -197,9 +197,12 @@ def _fetch(con: sqlite3.Connection, table: str, cols, lo: int, hi: int) -> list[
 
 
 def verify_file(con: sqlite3.Connection, table: str, path: Path, min_id: int, max_id: int,
-                sha256: str | None = None) -> int:
+                sha256: str | None = None, partial: bool = False) -> int:
     """Read the Parquet file back and compare every value with SQLite's rows
-    in [min_id, max_id]. Returns the row count; raises if anything differs."""
+    in [min_id, max_id]. Returns the number of SQLite rows checked; raises if
+    anything differs. With `partial` (pruning), SQLite may hold only some of
+    the file's rows, e.g. after a prune was cut off halfway: every row still
+    in SQLite must then be in the file with the same values."""
     import pyarrow.parquet as pq
 
     if sha256 and _sha256(path) != sha256:
@@ -213,9 +216,15 @@ def verify_file(con: sqlite3.Connection, table: str, path: Path, min_id: int, ma
     # A chunk can span Pacific days; this file holds only some ids of the range.
     keep = set(ids)
     want = [r for r in want if r[0] in keep]
+    got_rows = list(zip(*(got.column(c).to_pylist() for c, _ in cols)))
+    if partial:
+        by_id = {r[0]: r for r in got_rows}
+        for b in want:
+            if by_id.get(b[0]) != tuple(b):
+                raise ValueError(f"{path}: row {b[0]} differs from SQLite")
+        return len(want)
     if len(want) != got.num_rows:
         raise ValueError(f"{path}: {got.num_rows} rows in file, {len(want)} in SQLite")
-    got_rows = list(zip(*(got.column(c).to_pylist() for c, _ in cols)))
     for a, b in zip(got_rows, want):
         if a != tuple(b):
             raise ValueError(f"{path}: row {b[0]} differs from SQLite")
@@ -273,7 +282,8 @@ def prune_file(con: sqlite3.Connection, s: ArchiveSettings, rec: dict) -> int:
 
     table = rec["table_name"]
     path = s.archive_dir / rec["file"]
-    n = verify_file(con, table, path, rec["min_id"], rec["max_id"], rec["sha256"])
+    # partial: an earlier prune of this file may have been cut off halfway.
+    n = verify_file(con, table, path, rec["min_id"], rec["max_id"], rec["sha256"], partial=True)
     ids = sorted(pq.read_table(path, columns=["id"]).column("id").to_pylist())
     deleted = 0
     for i in range(0, len(ids), s.delete_batch):

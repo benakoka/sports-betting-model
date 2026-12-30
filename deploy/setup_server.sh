@@ -96,7 +96,12 @@ cp "$APP/deploy/sbm-archive.service" /etc/systemd/system/sbm-archive.service
 cp "$APP/deploy/sbm-archive.timer" /etc/systemd/system/sbm-archive.timer
 systemctl daemon-reload
 systemctl enable sbm-logger sbm-news sbm-live sbm-dashboard sbm-paper
-systemctl enable --now sbm-archive.timer
+# Touch /etc/sbm-archive-timer-off to keep the nightly cleanup off across deploys.
+if [ -e /etc/sbm-archive-timer-off ]; then
+  systemctl disable --now sbm-archive.timer 2>/dev/null || true
+else
+  systemctl enable --now sbm-archive.timer
+fi
 [ -n "$RESTART" ] && systemctl restart $RESTART
 
 echo "== Kalshi reachability from this server"
