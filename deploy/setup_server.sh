@@ -46,13 +46,15 @@ id sbm >/dev/null 2>&1 || useradd --system --create-home --home-dir /home/sbm --
 mkdir -p "$APP"
 tmp=$(mktemp -d)
 tar -xzf "$TARBALL" -C "$tmp"
-# Which files does this deploy change? (The nightly archive runs as its own
+# Which files does this deploy change? Content only (-rlc, not -a): the app is chowned to sbm
+# after every deploy, so comparing owner/group made every file look changed and restarted
+# everything on each deploy. (The nightly archive runs as its own
 # short-lived process, so changing it doesn't need the logger restarted.) Byte compare (git archive resets mtimes).
 # A dashboard-only (or paper-trader-only) change must not restart the logger: every restart drops a
 # few seconds of order book stream, which can't be fetched again later.
 command -v rsync >/dev/null || apt-get install -y -q rsync
 diff_ok=1
-items=$(rsync -ainc --delete --exclude data/ --exclude .env --exclude .venv/ "$tmp/sports-betting-model/" "$APP/") || diff_ok=0
+items=$(rsync -rlinc --delete --exclude data/ --exclude .env --exclude .venv/ "$tmp/sports-betting-model/" "$APP/") || diff_ok=0
 changed=$(printf '%s\n' "$items" | awk 'NF {print $2}' | grep -Ev '/$|__pycache__|\.egg-info/|^build/' || true)
 if [ "$diff_ok" = 0 ] || [ ! -d "$APP/src" ] || [ "${SBM_RESTART:-}" = all ]; then
   RESTART="sbm-logger sbm-news sbm-live sbm-dashboard sbm-paper"
