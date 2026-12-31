@@ -9,6 +9,8 @@ Loops
   espn       every SBM_LIVE_ESPN_S (10 s, 0 = off): ESPN summary per live game,
              stored as source 'espn' to cross-check Kalshi's numbers
 
+  catch-up   every 10 min: results of recent games never seen finishing
+
 A game is polled from 20 minutes before tip until 45 minutes after it goes
 final (late stat corrections). No order placement anywhere in here.
 """
@@ -24,6 +26,7 @@ from datetime import datetime, timezone
 import httpx
 
 from ..config import Settings
+from ..keepalive import keep_running
 from ..news.sources.base import ET, USER_AGENT
 from ..storage import now_ms
 from ..venues.kalshi.auth import KalshiSigner
@@ -38,6 +41,9 @@ log = logging.getLogger(__name__)
 GAME_SERIES = {"nba": "KXNBAGAME"}
 PRE_TIP_MS = 20 * 60_000
 POST_FINAL_MS = 45 * 60_000
+GIVE_UP_MS = 8 * 3600_000           # stop second-by-second polling this long after tip
+CATCH_UP_MS = 14 * 86_400_000       # games we never saw finish: fetch their result for this long
+CATCH_UP_S = 600
 PROPS_WINDOW_MS = 4 * 3600_000      # start tracking prop lines 4 h before tip
 PROPS_REFRESH_MS = 15 * 60_000
 
@@ -96,10 +102,25 @@ class LiveFeed:
                 continue
             if g["final_ms"] and now - g["final_ms"] > POST_FINAL_MS:
                 continue
-            if not g["final_ms"] and now - g["start_ms"] > 8 * 3600_000:
-                continue  # never saw it finish; give up after 8 h
+            if now - g["start_ms"] > GIVE_UP_MS:
+                continue  # never saw it finish: catch_up() gets the result
             out.append(g)
         return out
+
+    def missed_games(self, now: int | None = None) -> list[dict]:
+        """Games that should be long over but were never seen finishing (this
+        service, the server or the database was down at the time)."""
+        now = now or now_ms()
+        return self.store.games("milestone_id IS NOT NULL AND final_ms IS NULL AND start_ms BETWEEN ? AND ?"
+                                " AND LOWER(COALESCE(status, '')) NOT IN ('cancelled', 'canceled')",
+                                (now - CATCH_UP_MS, now - GIVE_UP_MS))
+
+    async def catch_up(self) -> None:
+        games = self.missed_games()
+        if games:
+            log.info("fetching results of %d games never seen finishing: %s", len(games),
+                     ", ".join(g["game_key"] for g in games))
+            await self._poll(games)
 
     # -- discovery ------------------------------------------------------------------------
 
@@ -208,6 +229,10 @@ class LiveFeed:
     # -- live polling -------------------------------------------------------------------------
 
     async def poll_live(self, games: list[dict]) -> None:
+        self.store.feed_ok("kalshi", await self._poll(games))
+
+    async def _poll(self, games: list[dict]) -> int:
+        """Fetch and store the current state of these games; returns how many are live."""
         by_ms = {g["milestone_id"]: g for g in games}
         ids = list(by_ms)
         entries = []
@@ -225,7 +250,7 @@ class LiveFeed:
             self._apply(g, st, recv)
             if (st.status or "").lower() not in ("scheduled", "") and not is_final(st.status):
                 n_live += 1
-        self.store.feed_ok("kalshi", n_live)
+        return n_live
 
     def _apply(self, g: dict, st: GameState, recv: int) -> None:
         key = g["game_key"]
@@ -265,7 +290,7 @@ class LiveFeed:
                 log.debug("%s: +%d plays", key, n)
         except Exception as exc:
             log.warning("pbp %s failed: %s", key, exc)
-            self.store.feed_error("kalshi_pbp", f"{type(exc).__name__}: {exc}")
+            self._note_error("kalshi_pbp", f"{type(exc).__name__}: {exc}")
         finally:
             self._pbp_inflight.discard(key)
 
@@ -323,6 +348,20 @@ class LiveFeed:
         except asyncio.TimeoutError:
             pass
 
+    def _note_error(self, source: str, text: str) -> None:
+        try:
+            self.store.feed_error(source, text)
+        except Exception as exc:  # the error is often the locked database itself
+            log.warning("could not save %s error: %s", source, exc)
+
+    async def _catch_up_loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                await self.catch_up()
+            except Exception as exc:
+                log.warning("catching up on missed games failed: %s", exc)
+            await self._sleep(CATCH_UP_S)
+
     async def _discovery_loop(self) -> None:
         while not self._stop.is_set():
             try:
@@ -330,7 +369,7 @@ class LiveFeed:
                 self.store.feed_ok("kalshi_discovery")
             except Exception as exc:
                 log.warning("discovery failed: %s", exc)
-                self.store.feed_error("kalshi_discovery", f"{type(exc).__name__}: {exc}")
+                self._note_error("kalshi_discovery", f"{type(exc).__name__}: {exc}")
             await self._sleep(self.discovery_s)
 
     async def _live_loop(self) -> None:
@@ -346,7 +385,7 @@ class LiveFeed:
                 backoff = 1.0
             except Exception as exc:
                 log.warning("live poll failed: %s", exc)
-                self.store.feed_error("kalshi", f"{type(exc).__name__}: {exc}")
+                self._note_error("kalshi", f"{type(exc).__name__}: {exc}")
                 await self._sleep(backoff)
                 backoff = min(backoff * 2, 30)
                 continue
@@ -364,15 +403,16 @@ class LiveFeed:
                 backoff = self.espn_s
             except Exception as exc:
                 log.warning("espn poll failed: %s", exc)
-                self.store.feed_error("espn", f"{type(exc).__name__}: {exc}")
+                self._note_error("espn", f"{type(exc).__name__}: {exc}")
                 backoff = min(backoff * 2, 300)
             await self._sleep(backoff)
 
     async def run(self, duration_s: float | None = None) -> None:
-        loops = [self._discovery_loop(), self._live_loop()]
+        loops = [("discovery", self._discovery_loop), ("live", self._live_loop),
+                 ("catch-up", self._catch_up_loop)]
         if self.espn_s > 0:
-            loops.append(self._espn_loop())
-        tasks = [asyncio.create_task(c) for c in loops]
+            loops.append(("espn", self._espn_loop))
+        tasks = [asyncio.create_task(keep_running(n, c, self._stop)) for n, c in loops]
         if duration_s:
             asyncio.get_running_loop().call_later(duration_s, self.stop)
         await self._stop.wait()

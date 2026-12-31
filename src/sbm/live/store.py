@@ -27,7 +27,7 @@ import sqlite3
 from pathlib import Path
 from typing import Iterable
 
-from ..storage import now_ms
+from ..storage import now_ms, transaction
 from .parse import STAT_COLUMNS, GameState, Play, PropLine
 
 _STAT_DDL = ",\n    ".join(f"{c} INTEGER" for c in STAT_COLUMNS)
@@ -256,7 +256,15 @@ class LiveStore:
         tup = st.score_tuple()
         if self._state.get(key) == tup:
             return False
+        # Remember the state only once it is stored: if the write fails, the next
+        # poll must try again, or a missed "final" would never be written.
+        with transaction(self.conn):
+            self._write_state(game_key, source, tup, st, recv_ms, final)
         self._state[key] = tup
+        return True
+
+    def _write_state(self, game_key: str, source: str, tup: tuple, st: GameState, recv_ms: int,
+                     final: bool) -> None:
         self.conn.execute(
             """INSERT INTO live_game_updates (game_key, source, recv_ms, src_ms, status, period, clock,
                    away_score, home_score, possession, last_play) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
@@ -271,7 +279,6 @@ class LiveStore:
                 (*tup, st.provider, int(st.delayed), st.winner, st.src_updated_ms, int(final), recv_ms,
                  recv_ms, game_key),
             )
-        return True
 
     # -- box scores ---------------------------------------------------------------
 
@@ -281,6 +288,7 @@ class LiveStore:
         names = names or {}
         changes = []
         upserts = []
+        fresh = {}
         for pid, line in lines.items():
             key = (source, game_key, pid)
             old = self._stats.get(key)
@@ -291,7 +299,7 @@ class LiveStore:
                 o = old.get(c) if old else None
                 if new[c] != o and not (old is None and not new[c]):
                     changes.append((source, game_key, pid, c, o, new[c], recv_ms, src_ms))
-            self._stats[key] = new
+            fresh[key] = new
             nm, team = names.get(pid, (None, None))
             upserts.append((source, game_key, pid, nm, team, line.get("starter"),
                             *[new[c] for c in STAT_COLUMNS], recv_ms))
@@ -299,8 +307,7 @@ class LiveStore:
             cols = ", ".join(STAT_COLUMNS)
             marks = ",".join("?" * (6 + len(STAT_COLUMNS) + 1))
             sets = ", ".join(f"{c}=excluded.{c}" for c in STAT_COLUMNS)
-            self.conn.execute("BEGIN")
-            try:
+            with transaction(self.conn):
                 self.conn.executemany(
                     f"""INSERT INTO live_player_stats (source, game_key, player_id, player_name, team, starter,
                             {cols}, updated_ms) VALUES ({marks})
@@ -315,10 +322,7 @@ class LiveStore:
                        VALUES (?,?,?,?,?,?,?,?)""",
                     changes,
                 )
-                self.conn.execute("COMMIT")
-            except Exception:
-                self.conn.execute("ROLLBACK")
-                raise
+        self._stats.update(fresh)
         return len(changes)
 
     def fill_stat_names(self, game_key: str) -> None:
@@ -335,14 +339,14 @@ class LiveStore:
     def record_plays(self, source: str, game_key: str, plays: Iterable[Play], recv_ms: int,
                      team_of: dict[str, str] | None = None) -> int:
         team_of = team_of or {}
-        new_rows, revised = [], []
+        new_rows, revised, fresh = [], [], {}
         for p in plays:
             key = (source, game_key, p.play_id)
             sig = (p.description, p.away_score, p.home_score)
             old = self._plays.get(key)
             if old == sig:
                 continue
-            self._plays[key] = sig
+            fresh[key] = sig
             if old is None:
                 new_rows.append((source, game_key, p.play_id, p.seq, p.period, p.clock, p.event_type,
                                  team_of.get(p.team_id or "", p.team_id), p.player, p.description,
@@ -351,19 +355,19 @@ class LiveStore:
                 revised.append((p.description, p.player, p.away_score, p.home_score, p.seq, recv_ms,
                                 source, game_key, p.play_id))
         if new_rows or revised:
-            self.conn.execute("BEGIN")
-            self.conn.executemany(
-                """INSERT OR IGNORE INTO live_plays (source, game_key, play_id, seq, period, clock, event_type,
-                       team, player, description, away_score, home_score, wall_ms, recv_ms)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                new_rows,
-            )
-            self.conn.executemany(
-                """UPDATE live_plays SET description=?, player=?, away_score=?, home_score=?, seq=?, revised_ms=?
-                   WHERE source=? AND game_key=? AND play_id=?""",
-                revised,
-            )
-            self.conn.execute("COMMIT")
+            with transaction(self.conn):
+                self.conn.executemany(
+                    """INSERT OR IGNORE INTO live_plays (source, game_key, play_id, seq, period, clock, event_type,
+                           team, player, description, away_score, home_score, wall_ms, recv_ms)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    new_rows,
+                )
+                self.conn.executemany(
+                    """UPDATE live_plays SET description=?, player=?, away_score=?, home_score=?, seq=?, revised_ms=?
+                       WHERE source=? AND game_key=? AND play_id=?""",
+                    revised,
+                )
+        self._plays.update(fresh)
         return len(new_rows)
 
     # -- directory ------------------------------------------------------------------
@@ -400,13 +404,14 @@ class LiveStore:
     def upsert_props(self, game_key: str, props: Iterable[PropLine]) -> int:
         rows = [(p.ticker, game_key, p.event_ticker, p.series, p.stat, p.player_id, p.player_name, p.team_id,
                  p.line, p.title, p.status, now_ms()) for p in props]
-        self.conn.executemany(
-            """INSERT INTO live_prop_lines (ticker, game_key, event_ticker, series, stat, player_id, player_name,
-                   team_id, line, title, status, updated_ms) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
-               ON CONFLICT(ticker) DO UPDATE SET status=excluded.status, line=excluded.line,
-                 player_name=COALESCE(excluded.player_name, player_name), updated_ms=excluded.updated_ms""",
-            rows,
-        )
+        with transaction(self.conn):
+            self.conn.executemany(
+                """INSERT INTO live_prop_lines (ticker, game_key, event_ticker, series, stat, player_id, player_name,
+                       team_id, line, title, status, updated_ms) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                   ON CONFLICT(ticker) DO UPDATE SET status=excluded.status, line=excluded.line,
+                     player_name=COALESCE(excluded.player_name, player_name), updated_ms=excluded.updated_ms""",
+                rows,
+            )
         return len(rows)
 
     # -- status -----------------------------------------------------------------------

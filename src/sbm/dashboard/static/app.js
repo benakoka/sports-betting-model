@@ -805,10 +805,11 @@ async function loadDetail(key) {
   } catch { /* keep what we have */ }
 }
 function srcName(s) { return { kalshi: "Kalshi", espn: "ESPN", nba_injury_report: "NBA injury report" }[s] || String(s || "").replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()); }
+const old = (ms, mins) => !!ms && Date.now() - ms > mins * 60e3;
 function systemSheet() {
   const hl = S.d.health, lg = hl.logger, st = hl.storage, g = st.growth;
-  const feeds = (hl.live_feed || []).map((f) => `<div class="row"><span class="mut">${esc(srcName(f.source))}</span><span style="color:${f.last_error && (!f.last_ok_ms || f.last_error_ms > f.last_ok_ms) ? "var(--bad)" : "var(--good)"}">${f.last_ok_ms ? "OK · " + ago(f.last_ok_ms) : "waiting"}</span></div>`).join("");
-  const news = (hl.news_sources || []).map((s) => `<div class="row"><span class="mut">${esc(srcName(s.source))}</span><span style="color:${s.last_error && (!s.last_ok_ms || (s.last_error_ms || 0) > s.last_ok_ms) ? "var(--bad)" : "var(--good)"}">${s.last_ok_ms ? ago(s.last_ok_ms) : "waiting"}</span></div>`).join("");
+  const feeds = (hl.live_feed || []).map((f) => `<div class="row"><span class="mut">${esc(srcName(f.source))}</span><span style="color:${(f.last_error && (!f.last_ok_ms || f.last_error_ms > f.last_ok_ms)) || (f.source === "kalshi_discovery" && old(f.last_ok_ms, 20)) ? "var(--bad)" : "var(--good)"}">${f.last_ok_ms ? (f.source === "kalshi_discovery" && old(f.last_ok_ms, 20) ? "Stopped · " : "OK · ") + ago(f.last_ok_ms) : "waiting"}</span></div>`).join("");
+  const news = (hl.news_sources || []).map((s) => `<div class="row"><span class="mut">${esc(srcName(s.source))}</span><span style="color:${(s.last_error && (!s.last_ok_ms || (s.last_error_ms || 0) > s.last_ok_ms)) || old(s.last_ok_ms, 30) ? "var(--bad)" : "var(--good)"}">${s.last_ok_ms ? ago(s.last_ok_ms) : "waiting"}</span></div>`).join("");
   const pp = hl.prop_prices || {}, pa = S.d.paper && S.d.paper.exists ? S.d.paper.account : null;
   return `<h1 style="margin:6px 0 14px">System</h1>
     ${hl.alerts.map((a) => `<div class="alert ${a.level}">${esc(a.text)}</div>`).join("")}
@@ -819,7 +820,7 @@ function systemSheet() {
     <div class="box"><b>Live scores feed</b>${feeds || `<div class="row mut small"><span>Starts 20 minutes before the first tip.</span></div>`}</div>
     <div class="box"><div class="row"><b>Storage</b><span>${gb(st.disk_used_bytes)} of ${gb(st.disk_total_bytes)}</span></div><div class="disk"><i style="width:${Math.min(100, st.disk_used_pct)}%;background:${st.disk_used_pct > 85 ? "var(--bad)" : st.disk_used_pct > 70 ? "var(--warn)" : "var(--good)"}"></i></div>
       <div class="row"><span class="mut">Fills up in</span><span>${st.days_until_full != null ? (st.days_until_full > 365 ? "over a year" : st.days_until_full + " days") : st.daily_growth && st.daily_growth.basis === "after_cleanup" ? "not filling" : "known after 2 nightly cleanups"}</span></div>
-      ${st.daily_growth ? `<div class="row"><span class="mut">${st.daily_growth.basis === "after_cleanup" ? "Net a day, after cleanup" : "Written a day, before cleanup"}</span><span>${st.daily_growth.bytes_per_day >= 0 ? "+" : "−"}${gb(Math.abs(st.daily_growth.bytes_per_day))}</span></div>` : ""}
+      ${st.daily_growth && (st.daily_growth.basis === "after_cleanup" || st.daily_growth.bytes_per_day >= 0) ? `<div class="row"><span class="mut">${st.daily_growth.basis === "after_cleanup" ? "Net a day, after cleanup" : "Written a day, before cleanup"}</span><span>${st.daily_growth.bytes_per_day >= 0 ? "+" : "−"}${gb(Math.abs(st.daily_growth.bytes_per_day))}</span></div>` : ""}
       ${g ? `<div class="row"><span class="mut">Growing now</span><span>${(g.bytes_per_hour / 1048576).toFixed(0)} MB an hour</span></div>` : ""}
       ${(() => { const a = st.archive, r = a && a.last_run; if (!a) return "";
         const when = r ? ago(r.finished_ms || r.started_ms) : "";

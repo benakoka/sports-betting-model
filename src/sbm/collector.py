@@ -19,15 +19,17 @@ from datetime import datetime, timedelta, timezone
 
 from .config import Settings
 from .models import BookDelta, BookSnapshot, LifecycleEvent, Market, TopOfBook, Trade
+from .keepalive import keep_running
 from .orderbook import LocalBook
 from .sports import get_sports
-from .storage import Store
+from .storage import Store, transaction
 from .venues.base import Venue
 
 log = logging.getLogger(__name__)
 
 FLUSH_INTERVAL_S = 1.0
 STATUS_INTERVAL_S = 10.0
+MAX_UNSAVED = 200_000  # events kept in memory while the database is locked
 
 
 def is_in_window(m: Market, now: datetime, s: Settings) -> bool:
@@ -105,7 +107,25 @@ class Collector:
             self._buf["life"].append(event)
 
     def flush(self) -> None:
+        """Write everything buffered, in one transaction. If that fails (another
+        process holds the write lock), keep it all for the next try."""
         b, self._buf = self._buf, {"snap": [], "delta": [], "trade": [], "tob": [], "life": []}
+        if not any(b.values()):
+            return
+        before = dict(self.counters)
+        try:
+            with transaction(self.store.conn):
+                self._write(b)
+        except Exception:
+            self.counters.update(before)
+            unsaved = sum(len(v) for v in b.values())
+            if unsaved <= MAX_UNSAVED:
+                self._buf = {k: v + self._buf[k] for k, v in b.items()}
+            else:
+                log.error("Dropping %d unsaved events: the database has been locked too long", unsaved)
+            raise
+
+    def _write(self, b: dict[str, list]) -> None:
         if b["snap"]:
             self.counters["snapshots"] += self.store.insert_snapshots(b["snap"])
         if b["delta"]:
@@ -128,7 +148,11 @@ class Collector:
 
     async def status_loop(self) -> None:
         while not self._stop.is_set():
-            self.write_status()
+            try:
+                self.write_status()
+            except Exception:  # e.g. database is locked: the next beat will tell
+                self.counters["errors"] += 1
+                log.exception("Heartbeat write failed")
             await self._sleep(STATUS_INTERVAL_S)
 
     def write_status(self) -> None:
@@ -267,14 +291,14 @@ class Collector:
             )
         await self.discover()
         tasks = [
-            asyncio.create_task(self.discovery_loop()),
-            asyncio.create_task(self.flush_loop()),
-            asyncio.create_task(self.status_loop()),
+            asyncio.create_task(keep_running("discovery", self.discovery_loop, self._stop)),
+            asyncio.create_task(keep_running("flush", self.flush_loop, self._stop)),
+            asyncio.create_task(keep_running("status", self.status_loop, self._stop)),
         ]
         if self.mode == "stream":
-            tasks += [asyncio.create_task(self.stream_loop()), asyncio.create_task(self.checkpoint_loop())]
+            tasks += [asyncio.create_task(self.stream_loop()), asyncio.create_task(keep_running("checkpoint", self.checkpoint_loop, self._stop))]
         else:
-            tasks += [asyncio.create_task(self.poll_books_loop()), asyncio.create_task(self.poll_trades_loop())]
+            tasks += [asyncio.create_task(keep_running("poll_books", self.poll_books_loop, self._stop)), asyncio.create_task(keep_running("poll_trades", self.poll_trades_loop, self._stop))]
         if duration_s:
             tasks.append(asyncio.create_task(self._stop_after(duration_s)))
         try:
