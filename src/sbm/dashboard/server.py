@@ -92,19 +92,23 @@ class App:
             self.growth.start()
             threading.Thread(target=self._app_loop, name="app-cache", daemon=True).start()
 
-    APP_CACHE_MAX_AGE_S = 90.0
-    APP_REFRESH_S = 15.0
-    APP_IDLE_S = 300.0  # nobody has the app open: stop rebuilding (saves the small CPU)
+    APP_REFRESH_S = 15.0   # while someone has the app open
+    APP_IDLE_S = 300.0     # no request for this long: rebuild slowly instead
+    APP_IDLE_REFRESH_S = 120.0  # so the first open after a while is at most ~2 min old
 
     def _app_loop(self) -> None:
+        last_build = 0.0
         while not self._app_stop.is_set():
-            if time.monotonic() - self._app_last_request <= self.APP_IDLE_S:
+            idle = time.monotonic() - self._app_last_request > self.APP_IDLE_S
+            every = self.APP_IDLE_REFRESH_S if idle else self.APP_REFRESH_S
+            if self._app_cache is None or time.monotonic() - last_build >= every or self._app_wake.is_set():
+                self._app_wake.clear()
                 try:
                     self.refresh_app()
                 except Exception:
                     log.exception("app cache refresh failed")
-            self._app_wake.wait(self.APP_REFRESH_S)
-            self._app_wake.clear()
+                last_build = time.monotonic()
+            self._app_wake.wait(min(every, self.APP_REFRESH_S))
 
     def refresh_app(self) -> object:
         con = data.connect_ro(self.db_path)
@@ -121,15 +125,18 @@ class App:
         self._app_wake.set()
 
     def cached_app(self) -> object:
+        """The latest built copy, however old (the phone gives up at 15 s, so
+        never make a request wait for a build when there's anything to show);
+        a request after an idle spell wakes the faster rebuilds."""
         idle = time.monotonic() - self._app_last_request > self.APP_IDLE_S
         self._app_last_request = time.monotonic()
-        if idle:
-            self._app_wake.set()  # start the background rebuilds again
         with self._app_lock:
             c = self._app_cache if self._app_cached else None
-        if c and time.monotonic() - c[0] <= self.APP_CACHE_MAX_AGE_S:
-            return c[1]
-        return self.refresh_app()
+        if c is None:
+            return self.refresh_app()
+        if idle:
+            self._app_wake.set()
+        return c[1]
 
     def route(self, path: str, query: dict[str, list[str]]) -> object:
         con = data.connect_ro(self.db_path)
