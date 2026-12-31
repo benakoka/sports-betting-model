@@ -33,6 +33,7 @@ import json
 import logging
 import mimetypes
 import sqlite3
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -76,10 +77,66 @@ class App:
         self.images = ImageCache(self.db_path.parent / "img")
         self.prices = live_view.PropPrices(self.db_path)
         self.auth = pin_auth.PinAuth(self.db_path.parent / "dashboard_auth.json")
+        # /api/app takes seconds to build on the small server (more while a model
+        # refresh hogs the CPU), and the phone gives up after 15 s. A background
+        # thread keeps a fresh copy so requests answer at once.
+        self._app_cache: tuple[float, object] | None = None
+        self._app_lock = threading.Lock()
+        self._app_wake = threading.Event()
+        self._app_stop = threading.Event()
+        self._app_cached = bool(sample_growth)  # tests build fresh every call
+        self._app_last_request = 0.0
         if sample_growth:
             self.prices.start()
         if sample_growth:
             self.growth.start()
+            threading.Thread(target=self._app_loop, name="app-cache", daemon=True).start()
+
+    APP_REFRESH_S = 15.0   # while someone has the app open
+    APP_IDLE_S = 300.0     # no request for this long: rebuild slowly instead
+    APP_IDLE_REFRESH_S = 120.0  # so the first open after a while is at most ~2 min old
+
+    def _app_loop(self) -> None:
+        last_build = 0.0
+        while not self._app_stop.is_set():
+            idle = time.monotonic() - self._app_last_request > self.APP_IDLE_S
+            every = self.APP_IDLE_REFRESH_S if idle else self.APP_REFRESH_S
+            if self._app_cache is None or time.monotonic() - last_build >= every or self._app_wake.is_set():
+                self._app_wake.clear()
+                try:
+                    self.refresh_app()
+                except Exception:
+                    log.exception("app cache refresh failed")
+                last_build = time.monotonic()
+            self._app_wake.wait(min(every, self.APP_REFRESH_S))
+
+    def refresh_app(self) -> object:
+        con = data.connect_ro(self.db_path)
+        try:
+            out = self._build_app(con)
+        finally:
+            con.close()
+        with self._app_lock:
+            self._app_cache = (time.monotonic(), out)
+        return out
+
+    def invalidate_app(self) -> None:
+        """Rebuild soon (after a command from the app), without blocking."""
+        self._app_wake.set()
+
+    def cached_app(self) -> object:
+        """The latest built copy, however old (the phone gives up at 15 s, so
+        never make a request wait for a build when there's anything to show);
+        a request after an idle spell wakes the faster rebuilds."""
+        idle = time.monotonic() - self._app_last_request > self.APP_IDLE_S
+        self._app_last_request = time.monotonic()
+        with self._app_lock:
+            c = self._app_cache if self._app_cached else None
+        if c is None:
+            return self.refresh_app()
+        if idle:
+            self._app_wake.set()
+        return c[1]
 
     def route(self, path: str, query: dict[str, list[str]]) -> object:
         con = data.connect_ro(self.db_path)
@@ -101,29 +158,7 @@ class App:
             if path == "/api/game":
                 return live_view.game_detail(con, (query.get("key") or [""])[0])
             if path == "/api/app":
-                games = live_view.board(con, self.sport)
-                health = self._health(con)
-                pv = paper.view(con, self.db_path.parent, games)
-                health["alerts"] += paper.alerts(pv, data.now_ms())
-                props = live_view.props(con, self.prices, self.sport)
-                try:
-                    self._order_history(con, pv, props, games)
-                except Exception:  # the last-5 bars are a nice-to-have
-                    log.exception("order history failed")
-                try:
-                    best = spots.spots(con, games, props, pv, data.now_ms())
-                except Exception:  # never let the spots panel take the app down
-                    log.exception("best spots failed")
-                    best = []
-                return {
-                    "now_ms": data.now_ms(),
-                    "health": health,
-                    "games": games,
-                    "props": props,
-                    "news": data.news(con, self.sport, limit=40),
-                    "paper": pv,
-                    "spots": best,
-                }
+                return self.cached_app()
             if path == "/api/paper":
                 return paper.view(con, self.db_path.parent, live_view.board(con, self.sport))
             if path == "/api/summary":
@@ -137,6 +172,31 @@ class App:
         finally:
             con.close()
         raise KeyError(path)
+
+    def _build_app(self, con: sqlite3.Connection) -> dict:
+        games = live_view.board(con, self.sport)
+        health = self._health(con)
+        pv = paper.view(con, self.db_path.parent, games)
+        health["alerts"] += paper.alerts(pv, data.now_ms())
+        props = live_view.props(con, self.prices, self.sport)
+        try:
+            self._order_history(con, pv, props, games)
+        except Exception:  # the last-5 bars are a nice-to-have
+            log.exception("order history failed")
+        try:
+            best = spots.spots(con, games, props, pv, data.now_ms())
+        except Exception:  # never let the spots panel take the app down
+            log.exception("best spots failed")
+            best = []
+        return {
+            "now_ms": data.now_ms(),
+            "health": health,
+            "games": games,
+            "props": props,
+            "news": data.news(con, self.sport, limit=40),
+            "paper": pv,
+            "spots": best,
+        }
 
     def _order_history(self, con: sqlite3.Connection, pv: dict, props: list[dict], games: list[dict]) -> None:
         """For each waiting order: the last 5 games of its player stat (or team
@@ -319,6 +379,7 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                                                   body.get("position_id") if body.get("action") == "sell"
                                                   else body.get("order_id"))
                         log.warning("Paper order command: %s", cmd)
+                        app.invalidate_app()
                         self._json(200, {"ok": True, "command": cmd})
                         return
                     acct = (app.route("/api/paper", {}).get("account") or {}).get("id")
@@ -328,6 +389,7 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                     self._json(400, {"error": str(e)})
                     return
                 log.warning("Paper control: %s", body_out)
+                app.invalidate_app()
                 self._json(200, {"ok": True, "control": body_out})
             elif path == "/api/logout":
                 app.auth.logout(self._token())
