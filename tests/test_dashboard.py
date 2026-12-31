@@ -492,3 +492,14 @@ def test_player_photos_survive_restart_and_load_on_demand(tmp_path):
     body, ctype = app.image("player", pid2, "VE")  # never looked up before: fetched on demand
     assert image_type(body) == "image/webp" and ctype == "image/webp"
     assert any(pid2 in c for c in calls)
+
+
+def test_app_answers_from_cache_and_rebuilds(db):
+    app = App(db, sample_growth=False)
+    app._app_cached = True
+    first = app.route("/api/app", {})
+    assert app.route("/api/app", {}) is first  # served from the cache
+    app.refresh_app()
+    assert app.route("/api/app", {}) is not first
+    app._app_cache = (0.0, first)  # too old
+    assert app.route("/api/app", {}) is not first
