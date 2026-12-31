@@ -188,3 +188,21 @@ def test_deploy_restarts_only_what_changed(files, expect):
     out = subprocess.run(["bash", "-c", f"set -euo pipefail\nchanged=$1\n{block}\necho $RESTART", "_",
                           files.replace(" ", "\n")], capture_output=True, text=True, check=True).stdout
     assert out.strip() == expect
+
+
+def test_app_shows_the_last_copy_after_a_restart(tmp_path, monkeypatch):
+    from sbm.dashboard.server import App
+    path = tmp_path / "m.sqlite3"
+    Store(path).close()
+    first = App(path, sample_growth=False)
+    first._app_cached = True
+    built = first.refresh_app()
+    again = App(path, sample_growth=False)
+    monkeypatch.setattr(again, "refresh_app", lambda: pytest.fail("a request must not wait for a build"))
+    again._app_cached = True
+    again._load_app_cache()
+    assert again.cached_app()["now_ms"] == built["now_ms"]
+    monkeypatch.setattr(data, "now_ms", lambda: built["now_ms"] + 2 * H)
+    old = App(path, sample_growth=False)
+    old._load_app_cache()
+    assert old._app_cache is None
