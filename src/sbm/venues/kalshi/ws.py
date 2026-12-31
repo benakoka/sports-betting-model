@@ -44,11 +44,6 @@ MARKET_CHANNELS = ("orderbook_delta", "trade", "ticker")
 # Book feed counts as dead after this many trades and this long with no book message.
 STALL_TRADES = 20
 STALL_SECONDS = 120.0
-# Messages held here while we're busy. Kalshi cuts the book feed off ("subscription
-# buffer overflow") when we read too slowly, and the library's default of 16 stops
-# reading almost at once.
-READ_AHEAD = 50_000
-YIELD_EVERY = 100  # messages handled before other tasks (and the socket) get a turn
 
 
 class KalshiStream(MarketStream):
@@ -150,18 +145,13 @@ class KalshiStream(MarketStream):
             try:
                 headers = self.signer.headers("GET", WS_PATH)
                 async with websockets.connect(
-                    self.url, additional_headers=headers, max_size=2**26, ping_interval=None,
-                    max_queue=READ_AHEAD,
+                    self.url, additional_headers=headers, max_size=2**26, ping_interval=None
                 ) as ws:
                     # Kalshi pings us every 10s; websockets answers automatically.
                     self._ws = ws
                     await self._subscribe_all()
                     backoff = 1.0
-                    n = 0
                     async for raw in ws:
-                        n += 1
-                        if n % YIELD_EVERY == 0:  # taking from a full queue never pauses by itself
-                            await asyncio.sleep(0)
                         for event in await self._handle(json.loads(raw)):
                             yield event
                         if self.book_stalled():
