@@ -136,16 +136,41 @@ def connect(db_path: Path) -> sqlite3.Connection:
     return con
 
 
-def checkpoint(con: sqlite3.Connection) -> None:
-    """Fold the WAL back into the database between chunks. While the logger
-    writes, back-to-back reads from this job leave no moment when every reader
-    is on the newest snapshot, so SQLite's automatic checkpoints never reset the
-    WAL and it grew ~0.5 GB/min (Dec 29). Called between our own queries, a
-    TRUNCATE only waits for the short reads of other processes."""
+WAL_SOFT_LIMIT = 256 * 1024 * 1024   # above this, stop writing until the WAL resets
+WAL_WAIT_MAX_S = 3 * 3600            # give up waiting (the run resumes next night)
+
+
+def _wal_bytes(con: sqlite3.Connection) -> int:
+    path = con.execute("PRAGMA database_list").fetchone()[2]
     try:
-        con.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
-    except sqlite3.Error as e:  # busy: try again after the next chunk
-        log.debug("checkpoint skipped: %s", e)
+        return os.path.getsize(f"{path}-wal") if path else 0
+    except OSError:
+        return 0
+
+
+def checkpoint(con: sqlite3.Connection, sleep=time.sleep) -> None:
+    """Fold the WAL back into the database, and if it has grown past
+    WAL_SOFT_LIMIT, wait (doing no writes) until a checkpoint can reset it.
+
+    While the logger writes, a long read by another process (a model refresh
+    reads for minutes) stops SQLite from resetting the WAL, and our deletes then
+    pile up in it at ~0.4 GB/min (Dec 29 and 31). So we only add to the WAL
+    while it stays small, and pause while something else holds it open."""
+    waited = 0.0
+    while True:
+        try:
+            busy = con.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+        except sqlite3.Error as e:
+            log.debug("checkpoint failed: %s", e)
+            busy = 1
+        if not busy or _wal_bytes(con) <= WAL_SOFT_LIMIT:
+            return
+        if waited >= WAL_WAIT_MAX_S:
+            raise RuntimeError("WAL stayed over its limit for 3 h; stopping so it can't fill the disk")
+        if waited == 0:
+            log.info("WAL at %.0f MB and another reader holds it; pausing writes", _wal_bytes(con) / 1e6)
+        sleep(15)
+        waited += 15
 
 
 def boundary_id(con: sqlite3.Connection, table: str, cutoff: int) -> int | None:
@@ -304,7 +329,7 @@ def prune_file(con: sqlite3.Connection, s: ArchiveSettings, rec: dict) -> int:
                     f" (SELECT value FROM json_each(?))", (batch[0], batch[-1], _json_ids(batch)))
         deleted += con.execute("SELECT changes()").fetchone()[0]
         con.commit()
-        if (i // s.delete_batch) % 10 == 9:  # every 50k rows: keeps each checkpoint short
+        if (i // s.delete_batch) % 4 == 3:  # every 20k rows: keeps each checkpoint short
             checkpoint(con)
         time.sleep(0.02)
     if deleted != n:
