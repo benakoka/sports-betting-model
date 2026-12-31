@@ -248,3 +248,27 @@ def test_prune_resumes_after_cut_off_prune(db):
     out = archive.run(settings(db, prune=True), tables=["top_of_book"])
     assert out["tables"]["top_of_book"]["rows_pruned"] >= left
     assert count(db, "top_of_book", f"id BETWEEN {a} AND {b}") == 0
+
+
+def test_checkpoint_waits_while_wal_is_held_open(db, monkeypatch):
+    con = sqlite3.connect(db)
+    calls = {"n": 0}
+    monkeypatch.setattr(archive, "_wal_bytes", lambda c: 10**9 if calls["n"] < 2 else 0)
+
+    class Busy:
+        def __init__(self, con):
+            self.con = con
+
+        def execute(self, sql, *a):
+            if "wal_checkpoint" in sql:
+                calls["n"] += 1
+                return type("R", (), {"fetchone": lambda self: (1 if calls["n"] < 3 else 0, 0, 0)})()
+            return self.con.execute(sql, *a)
+
+    slept = []
+    archive.checkpoint(Busy(con), sleep=slept.append)
+    assert slept == [15] and calls["n"] == 2  # paused once, then the WAL was small again
+    monkeypatch.setattr(archive, "WAL_WAIT_MAX_S", 30)
+    calls["n"] = -100
+    with pytest.raises(RuntimeError):
+        archive.checkpoint(Busy(con), sleep=lambda s: None)
