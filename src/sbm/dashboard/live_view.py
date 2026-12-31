@@ -207,12 +207,15 @@ class PropPrices:
 # -- reads -----------------------------------------------------------------------
 
 
+GAME_MAX_MS = 8 * 3_600_000  # no game runs this long after tip-off
+
+
 def live_games(con: sqlite3.Connection) -> dict[str, dict]:
     if not data.table_exists(con, "live_games"):
         return {}
     cols = ("game_key", "status", "period", "clock", "away_score", "home_score", "possession",
             "last_play", "start_ms", "final_ms", "delayed", "away", "home")
-    out = {}
+    out, now = {}, data.now_ms()
     for r in con.execute(f"SELECT {', '.join(cols)} FROM live_games"):
         d = dict(zip(cols, r))
         status = (d["status"] or "").lower()
@@ -220,6 +223,11 @@ def live_games(con: sqlite3.Connection) -> dict[str, dict]:
                       else "live" if status in ("inprogress", "in_progress", "live", "halftime")
                       else "off" if status in ("postponed", "cancelled", "canceled", "suspended", "forfeit")
                       else "pre")
+        # Tipped off long ago but never seen finishing (the feed was down): not live and
+        # not upcoming. The feed fetches the real result; until then the game is left out.
+        d["lost"] = d["state"] in ("live", "pre") and bool(d["start_ms"]) and now - d["start_ms"] > GAME_MAX_MS
+        if d["lost"]:
+            d["state"] = "off"
         out[d["game_key"]] = d
     return out
 
@@ -335,6 +343,18 @@ def feed_status(con: sqlite3.Connection) -> list[dict]:
     return [dict(r) for r in con.execute("SELECT * FROM live_feed_status")]
 
 
+def feed_alerts(feeds: list[dict], live: bool, now: int) -> list[dict]:
+    """The live feed can stall while its process still runs, so go by the data's age."""
+    age = {f["source"]: (now - f["last_ok_ms"]) / 60_000 for f in feeds if f.get("last_ok_ms")}
+    out = []
+    if live and age.get("kalshi", 0) > 3:
+        out.append({"level": "bad", "text": f"Live scores stopped updating {data.ago_text(age['kalshi'])} ago."})
+    if age.get("kalshi_discovery", 0) > 20:
+        out.append({"level": "warn", "text": "The live score feed hasn't checked for new games in "
+                                             f"{data.ago_text(age['kalshi_discovery'])}."})
+    return out
+
+
 __all__ = ["PropPrices", "props", "live_games", "team_logo_url", "player_image_url",
            "feed_status", "NBA_TEAMS"]
 
@@ -361,6 +381,8 @@ def board(con: sqlite3.Connection, sport: str = "nba") -> list[dict]:
     out = []
     for key in keys:
         live, mk = lg.get(key, {}), market.get(key, {})
+        if live.get("lost"):
+            continue
         codes = (live.get("away") or key[7:10], live.get("home") or key[10:13])
         sides = {}
         for side, code in zip(("away", "home"), codes):

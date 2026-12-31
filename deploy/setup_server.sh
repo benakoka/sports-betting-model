@@ -60,13 +60,26 @@ if [ "$diff_ok" = 0 ] || [ ! -d "$APP/src" ] || [ "${SBM_RESTART:-}" = all ]; th
   RESTART="sbm-logger sbm-news sbm-live sbm-dashboard sbm-paper"
 elif [ -z "$changed" ]; then
   RESTART=""
-elif [ "$(printf '%s\n' "$changed" | grep -Evc '^(src/sbm/dashboard/|src/sbm/archive\.py$|deploy/sbm-archive\.|deploy/setup_(server|autoupdate)\.sh$|tests/|docs/|[^/]*\.md$|\.env\.example$)' || true)" = 0 ]; then
-  RESTART="sbm-dashboard"
-# The paper trader's own code (src/sbm/paper/) is only run by sbm-paper and the dashboard.
-elif [ "$(printf '%s\n' "$changed" | grep -Evc '^(src/sbm/paper/|src/sbm/dashboard/|src/sbm/archive\.py$|deploy/sbm-archive\.|deploy/setup_(server|autoupdate)\.sh$|tests/|docs/|[^/]*\.md$|\.env\.example$)' || true)" = 0 ]; then
-  RESTART="sbm-dashboard sbm-paper"
 else
-  RESTART="sbm-logger sbm-news sbm-live sbm-dashboard sbm-paper"
+  # Restart only the services that run the changed code. Anything not listed restarts all.
+  RESTART=""
+  need() { for s in "$@"; do case " $RESTART " in *" $s "*) ;; *) RESTART="$RESTART $s" ;; esac; done; }
+  while IFS= read -r f; do
+    case "$f" in
+      src/sbm/dashboard/*) need sbm-dashboard ;;
+      # The paper trader's own code is only run by sbm-paper and the dashboard.
+      src/sbm/paper/*) need sbm-paper sbm-dashboard ;;
+      src/sbm/collector.py) need sbm-logger ;;
+      src/sbm/live/service.py|src/sbm/live/store.py) need sbm-live ;;
+      src/sbm/news/watcher.py|src/sbm/news/store.py|src/sbm/news/sources/*) need sbm-news ;;
+      src/sbm/keepalive.py|src/sbm/storage.py) need sbm-logger sbm-live sbm-news ;;
+      src/sbm/archive.py|deploy/sbm-archive.*|deploy/setup_server.sh|deploy/setup_autoupdate.sh) ;;
+      tests/*|docs/*|.env.example) ;;
+      */*) need sbm-logger sbm-news sbm-live sbm-dashboard sbm-paper ;;
+      *.md) ;;
+      *) need sbm-logger sbm-news sbm-live sbm-dashboard sbm-paper ;;
+    esac
+  done <<< "$changed"
 fi
 echo "changed files: $(printf '%s\n' "$changed" | grep -c . || true); restarting: ${RESTART:-nothing}"
 # Replace code, keep data/ , .env and .venv

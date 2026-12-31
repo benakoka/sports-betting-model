@@ -267,6 +267,8 @@ class App:
     def _health(self, con: sqlite3.Connection) -> dict:
         h = data.health(con, self.db_path, self.growth, self.kalshi_key_expires_ms)
         h["live_feed"] = live_view.feed_status(con)
+        h["alerts"] += live_view.feed_alerts(
+            h["live_feed"], any(g["state"] == "live" for g in live_view.live_games(con).values()), data.now_ms())
         h["prop_prices"] = {"markets": len(self.prices.markets), "last_ok_ms": self.prices.last_ok_ms,
                             "last_error": self.prices.last_error, "players": len(self.prices.players)}
         recent = [t for t in self.prices._player_failed.values() if time.time() - t < 3600]

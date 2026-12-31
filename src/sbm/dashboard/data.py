@@ -30,6 +30,11 @@ ROW_TABLES = ("markets", "book_snapshots", "book_deltas", "trades", "top_of_book
 LOOKBACK_MS = 8 * 3600 * 1000  # show games that started up to 8h ago
 LOOKAHEAD_MS = 48 * 3600 * 1000
 HEARTBEAT_STALE_MS = 90 * 1000
+NEWS_STALE_MIN = 30  # every news source is checked at least every few minutes
+
+
+def ago_text(minutes: float) -> str:
+    return f"{minutes:.0f} min" if minutes < 120 else f"{minutes / 60:.0f} h"
 
 
 def now_ms() -> int:
@@ -266,7 +271,7 @@ def health(con: sqlite3.Connection, db_path: Path, growth: GrowthTracker | None,
     if heartbeat is None:
         alerts.append({"level": "bad", "text": "Logger has never written a heartbeat."})
     elif now - heartbeat > HEARTBEAT_STALE_MS:
-        alerts.append({"level": "bad", "text": f"Logger heartbeat is {round((now - heartbeat) / 60000)} min old."})
+        alerts.append({"level": "bad", "text": f"The price logger hasn't checked in for {ago_text((now - heartbeat) / 60_000)}."})
     used_pct = 100 * du.used / du.total if du.total else 0
     if used_pct >= 90:
         alerts.append({"level": "bad", "text": f"Disk {used_pct:.0f}% full."})
@@ -283,13 +288,24 @@ def health(con: sqlite3.Connection, db_path: Path, growth: GrowthTracker | None,
     if kalshi_key_expires_ms:
         hours = (kalshi_key_expires_ms - now) / 3_600_000
         if hours < 0:
-            alerts.append({"level": "bad", "text": "Kalshi location check has expired. Re-verify in the Kalshi app."})
+            # Prices and scores still flow without it; it only blocks placing real bets, which
+            # nothing does yet. So it's a note, not a reason for the status to read "Problem".
+            alerts.append({"level": "info", "text": "Kalshi's location check has expired. Prices and scores still work;"
+                                                    " it only needs renewing in the Kalshi app before real betting."})
         elif hours < 48:
-            alerts.append({"level": "warn", "text": f"Kalshi location check expires in {hours:.0f} h. Re-verify in the Kalshi app."})
+            alerts.append({"level": "info", "text": f"Kalshi location check expires in {hours:.0f} h. Re-verify in the Kalshi app."})
 
     news_sources = []
     if table_exists(con, "news_sources_status"):
         news_sources = [dict(r) for r in con.execute("SELECT * FROM news_sources_status")]
+        ages = {s["source"]: (now - s["last_ok_ms"]) / 60_000 for s in news_sources if s.get("last_ok_ms")}
+        stale = {s: a for s, a in ages.items() if a > NEWS_STALE_MIN}
+        if stale and len(stale) == len(ages):
+            alerts.append({"level": "bad", "text": f"Injury and lineup news stopped updating {ago_text(min(ages.values()))} ago."})
+        else:
+            names = {"nba_injury_report": "The official NBA injury report", "nba_lineups": "The nba.com lineup feed"}
+            alerts += [{"level": "warn", "text": f"{names[s]} hasn't been checked in {ago_text(a)}."}
+                       for s, a in stale.items() if s in names]
 
     return {
         "now_ms": now,

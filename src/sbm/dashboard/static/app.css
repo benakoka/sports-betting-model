@@ -43,6 +43,7 @@ h2 .count { font-size: 13px; color: var(--mut); font-weight: 500; }
 .alert { border-radius: 14px; padding: 10px 12px; margin: 8px 0; font-size: 14px; border: 1px solid; }
 .alert.bad { background: rgba(255, 107, 107, .12); border-color: rgba(255, 107, 107, .4); }
 .alert.warn { background: rgba(255, 194, 75, .1); border-color: rgba(255, 194, 75, .35); }
+.alert.info { background: rgba(127, 137, 155, .1); border-color: rgba(127, 137, 155, .3); }
 .empty { color: var(--mut); text-align: center; padding: 28px 12px; }
 
 /* logos and photos */

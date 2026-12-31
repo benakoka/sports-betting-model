@@ -19,7 +19,7 @@ import sqlite3
 from pathlib import Path
 from typing import Iterable
 
-from ..storage import now_ms
+from ..storage import now_ms, transaction
 from .models import NewsEvent
 
 SCHEMA = """
@@ -130,7 +130,7 @@ class NewsStore:
 
     def insert_events(self, events: Iterable[NewsEvent]) -> list[int]:
         ids = []
-        with self.conn:
+        with transaction(self.conn):
             for e in events:
                 row = (
                     e.sport, e.ts_ms, e.detected_ms, e.source, e.team, e.player, e.kind, e.status,
@@ -157,7 +157,7 @@ class NewsStore:
     def log_fetch(self, source: str, url: str, fetched_ms: int, http_status: int | None,
                   last_modified_ms: int | None = None, content_hash: str | None = None,
                   n_items: int | None = None, n_events: int | None = None, error: str | None = None) -> None:
-        with self.conn:
+        with transaction(self.conn):
             self.conn.execute(
                 "INSERT INTO news_fetches (source, url, fetched_ms, http_status, last_modified_ms,"
                 " content_hash, n_items, n_events, error) VALUES (?,?,?,?,?,?,?,?,?)",
@@ -167,7 +167,7 @@ class NewsStore:
     def source_ok(self, source: str, changed: bool = False, published_ms: int | None = None,
                   n_events: int = 0) -> None:
         ts = now_ms()
-        with self.conn:
+        with transaction(self.conn):
             self.conn.execute(
                 "INSERT INTO news_sources_status (source, last_ok_ms, last_change_ms, last_published_ms,"
                 " events_total) VALUES (?,?,?,?,?) ON CONFLICT (source) DO UPDATE SET"
@@ -180,7 +180,7 @@ class NewsStore:
 
     def source_error(self, source: str, error: str) -> None:
         ts = now_ms()
-        with self.conn:
+        with transaction(self.conn):
             self.conn.execute(
                 "INSERT INTO news_sources_status (source, last_error, last_error_ms) VALUES (?,?,?)"
                 " ON CONFLICT (source) DO UPDATE SET last_error=excluded.last_error,"
@@ -203,7 +203,7 @@ class NewsStore:
 
     def save_state(self, source: str, changes: dict[str, dict | None]) -> None:
         ts = now_ms()
-        with self.conn:
+        with transaction(self.conn):
             for k, v in changes.items():
                 if v is None:
                     self.conn.execute("DELETE FROM news_state WHERE source=? AND key=?", (source, k))
@@ -218,7 +218,7 @@ class NewsStore:
 
     def upsert_game(self, sport: str, game_date: str, away: str, home: str, *, game_id: str | None = None,
                     tip_et: str | None = None, tip_ms: int | None = None, status: str | None = None) -> None:
-        with self.conn:
+        with transaction(self.conn):
             self.conn.execute(
                 "INSERT INTO news_games VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT (sport, game_date, away, home)"
                 " DO UPDATE SET game_id=COALESCE(excluded.game_id, game_id),"
@@ -244,7 +244,7 @@ class NewsStore:
 
     def insert_links(self, links: Iterable[tuple[int, str, str, str]]) -> int:
         rows = list(links)
-        with self.conn:
+        with transaction(self.conn):
             self.conn.executemany("INSERT OR IGNORE INTO news_market_links VALUES (?,?,?,?)", rows)
         return len(rows)
 

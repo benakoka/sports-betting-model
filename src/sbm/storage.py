@@ -19,9 +19,10 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Iterator
 
 from .models import BookDelta, BookSnapshot, LifecycleEvent, Market, TopOfBook, Trade
 
@@ -129,6 +130,25 @@ def now_ms() -> int:
     return int(time.time() * 1000)
 
 
+@contextmanager
+def transaction(conn: sqlite3.Connection) -> Iterator[None]:
+    """One write transaction, all or nothing. Our connections are in autocommit
+    mode, where `with conn:` does NOT open a transaction: every row of an
+    executemany commits by itself, which wrote ~12x the WAL and took ~5x the CPU.
+    Nested use joins the outer transaction."""
+    if conn.in_transaction:
+        yield
+        return
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
 class Store:
     """Thin synchronous wrapper. The logger is a single asyncio process, so
     one connection is enough; writes are small and batched per commit."""
@@ -160,7 +180,7 @@ class Store:
             )
             for m in markets
         ]
-        with self.conn:
+        with transaction(self.conn):
             self.conn.executemany(
                 """
                 INSERT INTO markets VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
@@ -184,7 +204,7 @@ class Store:
             )
             for s in snaps
         ]
-        with self.conn:
+        with transaction(self.conn):
             self.conn.executemany(
                 "INSERT INTO book_snapshots (venue, ticker, ts_ms, source, seq, best_yes_bid,"
                 " best_yes_ask, yes_bids_json, no_bids_json) VALUES (?,?,?,?,?,?,?,?,?)",
@@ -194,7 +214,7 @@ class Store:
 
     def insert_deltas(self, deltas: Iterable[BookDelta]) -> int:
         rows = [(d.venue, d.ticker, to_ms(d.ts), d.seq, d.side, d.price, d.delta) for d in deltas]
-        with self.conn:
+        with transaction(self.conn):
             self.conn.executemany(
                 "INSERT INTO book_deltas (venue, ticker, ts_ms, seq, side, price, delta)"
                 " VALUES (?,?,?,?,?,?,?)",
@@ -208,7 +228,7 @@ class Store:
              json.dumps(t.raw))
             for t in trades
         ]
-        with self.conn:
+        with transaction(self.conn):
             cur = self.conn.executemany(
                 "INSERT OR IGNORE INTO trades VALUES (?,?,?,?,?,?,?,?)", rows
             )
@@ -220,7 +240,7 @@ class Store:
              t.open_interest)
             for t in items
         ]
-        with self.conn:
+        with transaction(self.conn):
             self.conn.executemany(
                 "INSERT INTO top_of_book (venue, ticker, ts_ms, yes_bid, yes_ask, last_price,"
                 " volume, open_interest) VALUES (?,?,?,?,?,?,?,?)",
@@ -230,7 +250,7 @@ class Store:
 
     def insert_lifecycle(self, events: Iterable[LifecycleEvent]) -> int:
         rows = [(e.venue, e.ticker, to_ms(e.ts), e.event_type, json.dumps(e.raw)) for e in events]
-        with self.conn:
+        with transaction(self.conn):
             self.conn.executemany(
                 "INSERT INTO lifecycle (venue, ticker, ts_ms, event_type, raw_json) VALUES (?,?,?,?,?)",
                 rows,
@@ -239,7 +259,7 @@ class Store:
 
     def set_status(self, **values: object) -> None:
         ts = now_ms()
-        with self.conn:
+        with transaction(self.conn):
             self.conn.executemany(
                 "INSERT INTO collector_status VALUES (?,?,?) ON CONFLICT (key) DO UPDATE SET"
                 " value=excluded.value, updated_ms=excluded.updated_ms",
