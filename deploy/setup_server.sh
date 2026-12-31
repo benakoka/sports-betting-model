@@ -127,6 +127,9 @@ fi
 echo "== Kalshi reachability from this server"
 curl -s -o /dev/null -w "exchange/status HTTP %{http_code}\n" https://external-api.kalshi.com/trade-api/v2/exchange/status || true
 
+# The code is in and running from here on. What follows only prints a report: a busy
+# database must not make the whole deploy count as failed and start over.
+set +e
 sleep 20
 systemctl --no-pager status sbm-logger | head -15
 journalctl -u sbm-logger --no-pager -n 30
