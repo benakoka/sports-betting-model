@@ -15,4 +15,5 @@ ExecStart=/opt/sports-betting-model/.venv/bin/sbm archive run
 Nice=15
 IOSchedulingClass=idle
 MemoryMax=700M
-TimeoutStartSec=6h
+# A normal night is well under an hour; catching up on a backlog can take most of a day.
+TimeoutStartSec=14h

@@ -97,7 +97,7 @@ class ArchiveSettings:
     # Rows read into memory at once, per table (the server has 2 GB shared
     # with the paper trader; snapshot rows carry whole ladders as JSON).
     chunk_rows: dict[str, int] | None = None
-    delete_batch: int = 20_000
+    delete_batch: int = 5_000  # small write transactions: the paper trader writes too
     compression_level: int = 9
 
     @classmethod
@@ -304,7 +304,7 @@ def prune_file(con: sqlite3.Connection, s: ArchiveSettings, rec: dict) -> int:
                     f" (SELECT value FROM json_each(?))", (batch[0], batch[-1], _json_ids(batch)))
         deleted += con.execute("SELECT changes()").fetchone()[0]
         con.commit()
-        if (i // s.delete_batch) % 25 == 24:
+        if (i // s.delete_batch) % 10 == 9:  # every 50k rows: keeps each checkpoint short
             checkpoint(con)
         time.sleep(0.02)
     if deleted != n:
