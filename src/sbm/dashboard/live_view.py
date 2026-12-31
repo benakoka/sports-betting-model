@@ -416,6 +416,27 @@ def board(con: sqlite3.Connection, sport: str = "nba") -> list[dict]:
     return out
 
 
+def with_fresh_scores(con: sqlite3.Connection, games: list[dict]) -> list[dict]:
+    """The same game cards with the score, clock and win chances as of now. Building the
+    whole app can take a minute when the server is busy; this is a few quick lookups."""
+    lg, out = live_games(con), []
+    for g in games:
+        live = lg.get(g["key"])
+        if not live or live["lost"] or g["state"] == "final" or live["state"] not in ("live", "final"):
+            out.append(g)
+            continue
+        g = {**g, "state": live["state"], "period": live["period"], "clock": live["clock"],
+             "score": {"away": live["away_score"], "home": live["home_score"]},
+             "possession": live["possession"], "last_play": live["last_play"], "delayed": bool(live["delayed"])}
+        if live["state"] == "live":
+            for side in ("away", "home"):
+                q = data.latest_quote(con, "kalshi", g[side]["ticker"])
+                if q["mid"] is not None:
+                    g[side] = {**g[side], "chance": q["mid"], "ask": q["ask"]}
+        out.append(g)
+    return out
+
+
 def game_detail(con: sqlite3.Connection, key: str) -> dict:
     """Play-by-play and box score for one game (Kalshi feed)."""
     out: dict = {"key": key, "plays": [], "box": {}, "totals": {}}
