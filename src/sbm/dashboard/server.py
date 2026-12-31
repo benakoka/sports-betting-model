@@ -89,6 +89,7 @@ class App:
         # The first build after a restart (every deploy) can take minutes on a busy
         # server, so show the last copy saved by the previous run until it's done.
         self._app_build = threading.Lock()
+        self._app_scores: tuple[float, object, object] = (0.0, None, None)
         self._app_saved_at = 0.0
         self._app_file = self.db_path.parent / "app_cache.json"
         if self._app_cached:
@@ -109,7 +110,7 @@ class App:
             idle = time.monotonic() - self._app_last_request > self.APP_IDLE_S
             every = self.APP_IDLE_REFRESH_S if idle else self.APP_REFRESH_S
             # When builds are slow the server is short of CPU: leave most of it to the price feed.
-            every = max(every, min(3 * took, self.APP_IDLE_REFRESH_S))
+            every = max(every, min(2 * took, 60.0))
             if last_build == 0.0 or time.monotonic() - last_build >= every or self._app_wake.is_set():
                 self._app_wake.clear()
                 started = time.monotonic()
@@ -179,6 +180,26 @@ class App:
             self._app_wake.set()
         return c[1]
 
+    SCORES_REFRESH_S = 3.0
+
+    def _fresh_app(self, con: sqlite3.Connection) -> object:
+        """The cached copy with up-to-the-second scores."""
+        out = self.cached_app()
+        at, src, fresh = self._app_scores
+        if src is out and time.monotonic() - at < self.SCORES_REFRESH_S:
+            return fresh
+        try:
+            games = live_view.with_fresh_scores(con, out["games"])
+        except (sqlite3.Error, KeyError, TypeError):  # keep the slightly older scores
+            log.exception("score refresh failed")
+            return out
+        if all(a is b for a, b in zip(games, out["games"])):
+            fresh = out
+        else:
+            fresh = {**out, "games": games}
+        self._app_scores = (time.monotonic(), out, fresh)
+        return fresh
+
     def route(self, path: str, query: dict[str, list[str]]) -> object:
         con = data.connect_ro(self.db_path)
         try:
@@ -199,7 +220,7 @@ class App:
             if path == "/api/game":
                 return live_view.game_detail(con, (query.get("key") or [""])[0])
             if path == "/api/app":
-                return self.cached_app()
+                return self._fresh_app(con)
             if path == "/api/paper":
                 return paper.view(con, self.db_path.parent, live_view.board(con, self.sport))
             if path == "/api/summary":

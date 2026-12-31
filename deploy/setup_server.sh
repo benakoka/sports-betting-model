@@ -69,7 +69,7 @@ else
       src/sbm/dashboard/*) need sbm-dashboard ;;
       # The paper trader's own code is only run by sbm-paper and the dashboard.
       src/sbm/paper/*) need sbm-paper sbm-dashboard ;;
-      src/sbm/collector.py) need sbm-logger ;;
+      src/sbm/collector.py|src/sbm/venues/kalshi/ws.py) need sbm-logger ;;
       src/sbm/live/service.py|src/sbm/live/store.py) need sbm-live ;;
       src/sbm/news/watcher.py|src/sbm/news/store.py|src/sbm/news/sources/*) need sbm-news ;;
       src/sbm/keepalive.py|src/sbm/storage.py) need sbm-logger sbm-live sbm-news ;;
@@ -108,6 +108,13 @@ cp "$APP/deploy/sbm-paper.service" /etc/systemd/system/sbm-paper.service
 cp "$APP/deploy/sbm-archive.service" /etc/systemd/system/sbm-archive.service
 cp "$APP/deploy/sbm-archive.timer" /etc/systemd/system/sbm-archive.timer
 systemctl daemon-reload
+# Who gets the CPU when there isn't enough (the server is one small shared core): prices,
+# scores and news before the prediction models, which can run a bit longer instead.
+systemctl set-property sbm-logger.service CPUWeight=1000
+systemctl set-property sbm-live.service CPUWeight=500
+systemctl set-property sbm-news.service CPUWeight=300
+systemctl set-property sbm-dashboard.service CPUWeight=300
+systemctl set-property sbm-paper.service CPUWeight=100
 systemctl enable sbm-logger sbm-news sbm-live sbm-dashboard sbm-paper
 # Touch /etc/sbm-archive-timer-off to keep the nightly cleanup off across deploys.
 if [ -e /etc/sbm-archive-timer-off ]; then

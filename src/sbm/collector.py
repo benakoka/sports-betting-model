@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 from .config import Settings
@@ -58,6 +59,9 @@ class Collector:
         self.last_event_ms: int | None = None
         self.poll_cycle_s: float | None = None
         self._stop = asyncio.Event()
+        # All database writes run here, one at a time. A write can wait seconds for the
+        # lock; on the main thread that would stop us reading the price stream.
+        self._db = ThreadPoolExecutor(1, thread_name_prefix="db")
 
     # -- discovery ------------------------------------------------------------
 
@@ -66,7 +70,7 @@ class Collector:
         found: list[Market] = []
         for sport in self.sports:
             found.extend(await self.venue.discover_markets(sport))
-        self.store.upsert_markets(found)
+        await self._in_db(self.store.upsert_markets, found)
         want = {m.ticker: m for m in found if is_in_window(m, now, self.s)}
         added = set(want) - set(self.tracked)
         removed = set(self.tracked) - set(want)
@@ -106,7 +110,11 @@ class Collector:
         elif isinstance(event, LifecycleEvent):
             self._buf["life"].append(event)
 
-    def flush(self) -> None:
+    async def _in_db(self, fn, *args):
+        # Shielded so a write already handed over still happens when we're shutting down.
+        return await asyncio.shield(asyncio.get_running_loop().run_in_executor(self._db, fn, *args))
+
+    async def flush(self) -> None:
         """Write everything buffered, in one transaction. If that fails (another
         process holds the write lock), keep it all for the next try."""
         b, self._buf = self._buf, {"snap": [], "delta": [], "trade": [], "tob": [], "life": []}
@@ -114,8 +122,7 @@ class Collector:
             return
         before = dict(self.counters)
         try:
-            with transaction(self.store.conn):
-                self._write(b)
+            await self._in_db(self._save, b)
         except Exception:
             self.counters.update(before)
             unsaved = sum(len(v) for v in b.values())
@@ -124,6 +131,10 @@ class Collector:
             else:
                 log.error("Dropping %d unsaved events: the database has been locked too long", unsaved)
             raise
+
+    def _save(self, b: dict[str, list]) -> None:
+        with transaction(self.store.conn):
+            self._write(b)
 
     def _write(self, b: dict[str, list]) -> None:
         if b["snap"]:
@@ -141,7 +152,7 @@ class Collector:
         while not self._stop.is_set():
             await self._sleep(FLUSH_INTERVAL_S)
             try:
-                self.flush()
+                await self.flush()
             except Exception:
                 self.counters["errors"] += 1
                 log.exception("Write failed")
@@ -149,18 +160,18 @@ class Collector:
     async def status_loop(self) -> None:
         while not self._stop.is_set():
             try:
-                self.write_status()
+                await self.write_status()
             except Exception:  # e.g. database is locked: the next beat will tell
                 self.counters["errors"] += 1
                 log.exception("Heartbeat write failed")
             await self._sleep(STATUS_INTERVAL_S)
 
-    def write_status(self) -> None:
+    async def write_status(self) -> None:
         extra = {}
         if self.stream is not None:
             extra = {"ws_reconnects": self.stream.reconnects, "ws_seq_gaps": self.stream.gaps,
                      "ws_book_stalls": getattr(self.stream, "book_stalls", 0)}
-        self.store.set_status(
+        status = dict(
             venue=self.venue.name,
             mode=self.mode,
             sports=self.s.sports,
@@ -169,9 +180,10 @@ class Collector:
             heartbeat_ms=int(time.time() * 1000),
             last_event_ms=self.last_event_ms,
             poll_cycle_s=self.poll_cycle_s,
-            counters=self.counters,
+            counters=dict(self.counters),
             **extra,
         )
+        await self._in_db(lambda: self.store.set_status(**status))
 
     # -- stream mode ------------------------------------------------------------
 
@@ -309,8 +321,9 @@ class Collector:
             for t in tasks:
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
-            self.flush()
-            self.write_status()
+            await self.flush()
+            await self.write_status()
+            self._db.shutdown()
             await self.venue.close()
 
     async def _stop_after(self, seconds: float) -> None:

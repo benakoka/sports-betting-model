@@ -78,12 +78,12 @@ async def test_logger_survives_a_locked_database(locked, monkeypatch):
         c._record(BookDelta(venue="kalshi", ticker="T", ts=datetime.now(timezone.utc), seq=i, side="yes",
                             price=0.5, delta=1.0))
     with pytest.raises(sqlite3.OperationalError):
-        c.flush()
+        await c.flush()
     await asyncio.sleep(0.05)
     unlock()
     c._record(BookDelta(venue="kalshi", ticker="T", ts=datetime.now(timezone.utc), seq=3, side="yes",
                             price=0.5, delta=1.0))
-    c.flush()
+    await c.flush()
     await asyncio.sleep(0.05)
     c.stop()
     await beat
@@ -136,6 +136,10 @@ async def test_missed_game_is_not_live_and_gets_its_result(tmp_path):
     con = data.connect_ro(path)
     board = {g["key"]: g["state"] for g in live_view.board(con)}
     assert board == {"26DEC31SASCHA": "live"}
+    cards = live_view.board(con)
+    s.record_state("26DEC31SASCHA", "kalshi", _state("inprogress", 2, "1:00", 40, 41), now)
+    assert live_view.with_fresh_scores(con, cards)[0]["score"] == {"away": 40, "home": 41}
+    assert cards[0]["score"] == {"away": 14, "home": 21}  # the cached copy is left alone
 
     def handler(req):
         assert req.url.params.get_list("milestone_ids") == ["26DEC29LACIND"]
@@ -179,6 +183,7 @@ def test_stale_feeds_raise_alerts(tmp_path):
     ("src/sbm/collector.py tests/x.py docs/a.md README.md", "sbm-logger"),
     ("src/sbm/paper/engine.py", "sbm-paper sbm-dashboard"),
     ("src/sbm/storage.py src/sbm/dashboard/data.py", "sbm-logger sbm-live sbm-news sbm-dashboard"),
+    ("src/sbm/venues/kalshi/ws.py", "sbm-logger"),
     ("src/sbm/config.py", "sbm-logger sbm-news sbm-live sbm-dashboard sbm-paper"),
     ("tests/x.py", ""),
 ])
@@ -206,3 +211,54 @@ def test_app_shows_the_last_copy_after_a_restart(tmp_path, monkeypatch):
     old = App(path, sample_growth=False)
     old._load_app_cache()
     assert old._app_cache is None
+
+
+async def test_price_stream_keeps_reading_while_a_save_is_slow(tmp_path, monkeypatch):
+    """Kalshi drops the book feed if we stop reading, so a slow save must not stop us."""
+    import json
+    import time
+
+    import websockets
+
+    from sbm.venues.kalshi import ws as kws
+
+    n, sent_in = 5000, []
+
+    async def server(conn):
+        t = time.monotonic()
+        for i in range(n):
+            await conn.send(json.dumps({"type": "orderbook_delta", "sid": 1, "seq": i + 1, "msg": {
+                "market_ticker": "T", "side": "yes", "price_dollars": "0.50", "delta_fp": "1.00",
+                "ts_ms": 1798744000000 + i, "pad": "x" * 400}}))
+        sent_in.append(time.monotonic() - t)
+        await conn.wait_closed()
+
+    class Signer:
+        def headers(self, *a):
+            return {}
+
+    class Venue(_Venue):
+        can_stream = True
+
+        def stream(self, tickers):
+            return kws.KalshiStream(f"ws://127.0.0.1:{port}", Signer(), tickers)
+
+    path = tmp_path / "m.sqlite3"
+    store = Store(path)
+    c = Collector(Settings(db_path=path), Venue(), store)
+    c.tracked = {"T": None}
+    slow = c._save
+    monkeypatch.setattr(c, "_save", lambda b: (time.sleep(3), slow(b)))
+    monkeypatch.setattr("sbm.collector.FLUSH_INTERVAL_S", 0.01)
+    async with websockets.serve(server, "127.0.0.1", 0) as srv:
+        port = srv.sockets[0].getsockname()[1]
+        tasks = [asyncio.create_task(c.stream_loop()), asyncio.create_task(c.flush_loop())]
+        for _ in range(100):
+            await asyncio.sleep(0.1)
+            if c.counters["deltas"] == n:
+                break
+        c.stop()
+        await c.stream.close()
+        await asyncio.wait_for(asyncio.gather(*tasks), 10)
+    assert sent_in and sent_in[0] < 2.5
+    assert store.conn.execute("SELECT COUNT(*) FROM book_deltas").fetchone()[0] == n
