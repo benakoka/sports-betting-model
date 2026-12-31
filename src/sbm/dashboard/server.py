@@ -86,6 +86,13 @@ class App:
         self._app_stop = threading.Event()
         self._app_cached = bool(sample_growth)  # tests build fresh every call
         self._app_last_request = 0.0
+        # The first build after a restart (every deploy) can take minutes on a busy
+        # server, so show the last copy saved by the previous run until it's done.
+        self._app_build = threading.Lock()
+        self._app_saved_at = 0.0
+        self._app_file = self.db_path.parent / "app_cache.json"
+        if self._app_cached:
+            self._load_app_cache()
         if sample_growth:
             self.prices.start()
         if sample_growth:
@@ -97,18 +104,46 @@ class App:
     APP_IDLE_REFRESH_S = 120.0  # so the first open after a while is at most ~2 min old
 
     def _app_loop(self) -> None:
-        last_build = 0.0
+        last_build = took = 0.0
         while not self._app_stop.is_set():
             idle = time.monotonic() - self._app_last_request > self.APP_IDLE_S
             every = self.APP_IDLE_REFRESH_S if idle else self.APP_REFRESH_S
-            if self._app_cache is None or time.monotonic() - last_build >= every or self._app_wake.is_set():
+            # When builds are slow the server is short of CPU: leave most of it to the price feed.
+            every = max(every, min(3 * took, self.APP_IDLE_REFRESH_S))
+            if last_build == 0.0 or time.monotonic() - last_build >= every or self._app_wake.is_set():
                 self._app_wake.clear()
+                started = time.monotonic()
                 try:
-                    self.refresh_app()
+                    with self._app_build:
+                        self.refresh_app()
                 except Exception:
                     log.exception("app cache refresh failed")
                 last_build = time.monotonic()
+                took = last_build - started
             self._app_wake.wait(min(every, self.APP_REFRESH_S))
+
+    APP_SAVE_S = 60.0
+    APP_SAVED_MAX_AGE_S = 1800.0
+
+    def _load_app_cache(self) -> None:
+        try:
+            out = json.loads(self._app_file.read_text())
+            age = data.now_ms() - out["now_ms"]
+        except (OSError, ValueError, KeyError, TypeError):
+            return
+        if 0 <= age < self.APP_SAVED_MAX_AGE_S * 1000:
+            self._app_cache = (time.monotonic(), out)
+
+    def _save_app_cache(self, out: object) -> None:
+        if time.monotonic() - self._app_saved_at < self.APP_SAVE_S and self._app_saved_at:
+            return
+        self._app_saved_at = time.monotonic()
+        try:
+            tmp = self._app_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(out, default=str))
+            tmp.replace(self._app_file)
+        except OSError as e:
+            log.info("Could not save the app copy: %s", e)
 
     def refresh_app(self) -> object:
         con = data.connect_ro(self.db_path)
@@ -118,6 +153,8 @@ class App:
             con.close()
         with self._app_lock:
             self._app_cache = (time.monotonic(), out)
+        if self._app_cached:
+            self._save_app_cache(out)
         return out
 
     def invalidate_app(self) -> None:
@@ -133,7 +170,11 @@ class App:
         with self._app_lock:
             c = self._app_cache if self._app_cached else None
         if c is None:
-            return self.refresh_app()
+            # One build at a time: each waiting phone starting its own only slows them all.
+            with self._app_build:
+                with self._app_lock:
+                    c = self._app_cache if self._app_cached else None
+                return c[1] if c else self.refresh_app()
         if idle:
             self._app_wake.set()
         return c[1]
