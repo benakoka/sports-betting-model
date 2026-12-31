@@ -136,6 +136,18 @@ def connect(db_path: Path) -> sqlite3.Connection:
     return con
 
 
+def checkpoint(con: sqlite3.Connection) -> None:
+    """Fold the WAL back into the database between chunks. While the logger
+    writes, back-to-back reads from this job leave no moment when every reader
+    is on the newest snapshot, so SQLite's automatic checkpoints never reset the
+    WAL and it grew ~0.5 GB/min (Dec 29). Called between our own queries, a
+    TRUNCATE only waits for the short reads of other processes."""
+    try:
+        con.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+    except sqlite3.Error as e:  # busy: try again after the next chunk
+        log.debug("checkpoint skipped: %s", e)
+
+
 def boundary_id(con: sqlite3.Connection, table: str, cutoff: int) -> int | None:
     """Smallest id whose row has ts_ms >= cutoff, by binary search on the
     rowid (ids grow with time; there's no index on ts_ms alone). Rows below it
@@ -292,6 +304,8 @@ def prune_file(con: sqlite3.Connection, s: ArchiveSettings, rec: dict) -> int:
                     f" (SELECT value FROM json_each(?))", (batch[0], batch[-1], _json_ids(batch)))
         deleted += con.execute("SELECT changes()").fetchone()[0]
         con.commit()
+        if (i // s.delete_batch) % 25 == 24:
+            checkpoint(con)
         time.sleep(0.02)
     if deleted != n:
         log.warning("%s: expected to delete %d rows, deleted %d", rec["file"], n, deleted)
@@ -341,6 +355,7 @@ def run(s: ArchiveSettings, tables: list[str] | None = None, dry_run: bool = Fal
                     t["rows_archived"] += sum(r["rows"] for r in recs)
                     log.info("%s: archived ids %d-%d (%d files)", table, lo, hi, len(recs))
                     lo = hi + 1
+                    checkpoint(con)
             if s.prune and not dry_run:
                 pending = con.execute(
                     "SELECT table_name, file, min_id, max_id, sha256 FROM archive_files"
@@ -348,6 +363,7 @@ def run(s: ArchiveSettings, tables: list[str] | None = None, dry_run: bool = Fal
                 for tn, f, a, b, sha in pending:
                     t["rows_pruned"] += prune_file(con, s, {"table_name": tn, "file": f, "min_id": a,
                                                             "max_id": b, "sha256": sha})
+                    checkpoint(con)
             if run_id:
                 con.execute("UPDATE archive_runs SET files=files+?, rows_archived=rows_archived+?,"
                             " rows_pruned=rows_pruned+? WHERE id=?",
