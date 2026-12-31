@@ -501,5 +501,6 @@ def test_app_answers_from_cache_and_rebuilds(db):
     assert app.route("/api/app", {}) is first  # served from the cache
     app.refresh_app()
     assert app.route("/api/app", {}) is not first
-    app._app_cache = (0.0, first)  # too old
-    assert app.route("/api/app", {}) is not first
+    second = app.route("/api/app", {})
+    app._app_cache = (0.0, second)  # old copies are still served at once
+    assert app.route("/api/app", {}) is second
