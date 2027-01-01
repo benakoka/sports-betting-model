@@ -29,6 +29,21 @@ ufw --force enable
 echo "== automatic security updates"
 dpkg-reconfigure -f noninteractive unattended-upgrades || true
 systemctl enable --now fail2ban
+# Security updates stay on, but must not restart our services whenever a shared library
+# changes (on Dec 31 that stopped everything but the dashboard, the paper bot for ~80 s).
+# They run at 2:30 AM Pacific: after the last game, before the nightly cleanup.
+mkdir -p /etc/needrestart/conf.d /etc/systemd/system/apt-daily-upgrade.timer.d
+cat >/etc/needrestart/conf.d/sbm.conf <<'EOF'
+$nrconf{override_rc}{qr(^sbm-)} = 0;
+EOF
+cat >/etc/systemd/system/apt-daily-upgrade.timer.d/sbm.conf <<'EOF'
+[Timer]
+OnCalendar=
+OnCalendar=*-*-* 02:30:00 America/Los_Angeles
+RandomizedDelaySec=0
+EOF
+systemctl daemon-reload
+systemctl restart apt-daily-upgrade.timer
 
 echo "== swap (2 GB) for headroom"
 if ! swapon --show | grep -q /swapfile; then
