@@ -1,0 +1,10 @@
+[Unit]
+Description=Health check every 5 min
+
+[Timer]
+# Not right after a boot: the services need a few minutes to write fresh data.
+OnBootSec=10min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target
