@@ -122,6 +122,12 @@ systemctl set-property sbm-dashboard.service CPUWeight=300
 systemctl set-property sbm-paper.service CPUWeight=100
 systemctl enable sbm-logger sbm-news sbm-live sbm-dashboard sbm-paper
 # Touch /etc/sbm-archive-timer-off to keep the nightly cleanup off across deploys.
+# One time: the Dec 31 marker was set while the archive had no safety stops. Now
+# it stops itself (WAL, free space, noon PT), so clear that marker once.
+if [ -e /etc/sbm-archive-timer-off ] && [ ! -e /etc/sbm-archive-guarded ]; then
+  rm -f /etc/sbm-archive-timer-off
+fi
+touch /etc/sbm-archive-guarded
 if [ -e /etc/sbm-archive-timer-off ]; then
   systemctl disable --now sbm-archive.timer 2>/dev/null || true
 else

@@ -824,7 +824,7 @@ function systemSheet() {
       ${g ? `<div class="row"><span class="mut">Growing now</span><span>${(g.bytes_per_hour / 1048576).toFixed(0)} MB an hour</span></div>` : ""}
       ${(() => { const a = st.archive, r = a && a.last_run; if (!a) return "";
         const when = r ? ago(r.finished_ms || r.started_ms) : "";
-        const txt = !r ? "not run yet · 4:15 AM" : r.error ? `<span style="color:var(--bad)">failed ${when}</span>` : `${when} · ${(r.rows_pruned / 1e6).toFixed(1)}M rows moved`;
+        const txt = !r ? "not run yet · 4:15 AM" : r.error && r.error.startsWith("stopped early") ? `stopped early ${when} · resumes tonight` : r.error ? `<span style="color:var(--bad)">failed ${when}</span>` : `${when} · ${(r.rows_pruned / 1e6).toFixed(1)}M rows moved`;
         return `<div class="row"><span class="mut">Nightly cleanup</span><span>${txt}</span></div>` + (a.files ? `<div class="row"><span class="mut">Archived</span><span>${gb(a.bytes)} compressed</span></div>` : ""); })()}</div>
     ${news ? `<div class="box"><b>News sources</b>${news}</div>` : ""}
     ${hl.kalshi_key_expires_ms ? `<div class="box"><div class="row"><b>Kalshi location check</b><span>Renew by ${new Date(hl.kalshi_key_expires_ms).toLocaleDateString([], { month: "short", day: "numeric" })}</span></div></div>` : ""}

@@ -281,7 +281,9 @@ def health(con: sqlite3.Connection, db_path: Path, growth: GrowthTracker | None,
         alerts.append({"level": "bad" if days_left < 5 else "warn",
                        "text": f"Even after the nightly cleanup the disk fills in {days_left:.1f} days."})
     last_run = (arch or {}).get("last_run")
-    if last_run and last_run.get("error"):
+    if last_run and (last_run.get("error") or "").startswith("stopped early"):
+        alerts.append({"level": "warn", "text": "The nightly storage cleanup stopped early to stay safe. It picks up again tonight."})
+    elif last_run and last_run.get("error"):
         alerts.append({"level": "bad", "text": "The nightly storage cleanup failed. Nothing was deleted; it retries tonight."})
     elif last_run and now - (last_run.get("started_ms") or 0) > 36 * 3_600_000:
         alerts.append({"level": "warn", "text": "The nightly storage cleanup hasn't run in over a day."})
