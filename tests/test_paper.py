@@ -348,6 +348,38 @@ def test_refresher_reprices_props_on_news(tmp_path):
         svc.now_ms = real
 
 
+def test_refresher_runs_only_on_news_while_a_game_is_live(tmp_path, monkeypatch):
+    import threading
+    import sbm.paper.service as svc
+    from sbm.live.store import LiveStore
+    _prop_engine(tmp_path)[0].commit()
+    db = tmp_path / "db.sqlite3"
+    LiveStore(db).conn.close()
+    con = svc.schema.connect(str(db))
+    con.execute("INSERT OR REPLACE INTO live_games (sport, game_key, event_ticker, away, home, start_ms, period,"
+                " status, updated_ms) VALUES ('nba','g1','e1','A','B',?,3,'inprogress',?)",
+                (T0 - 3600_000, T0 - 20 * 60_000))
+    monkeypatch.setattr(svc, "now_ms", lambda: T0)
+
+    def started(news):
+        r = svc.PredictionRefresher(db, threading.Event())
+        ran = []
+        monkeypatch.setattr(r, "_games_soon", lambda: True)
+        monkeypatch.setattr(r, "_news_since", lambda since: news)
+        monkeypatch.setattr(r, "_run", lambda name, cmd, timeout: ran.append(name))
+        monkeypatch.setattr(r.stop, "wait", lambda s: r.stop.set())
+        r.run()
+        return ran
+
+    assert started(news=False) == []
+    assert started(news=True) == ["game model", "prop model"]
+    con.execute("UPDATE live_games SET final_ms=? WHERE game_key='g1'", (T0,))
+    assert started(news=False) == ["game model", "prop model", "scorecard"]
+    # a game whose feed died an hour ago doesn't hold the schedule
+    con.execute("UPDATE live_games SET final_ms=NULL, updated_ms=? WHERE game_key='g1'", (T0 - 3600_000,))
+    assert started(news=False) == ["game model", "prop model", "scorecard"]
+
+
 def _starters(tmp_path, team, n=5, ts=T0 - 600_000, status="starting", prev=None):
     from sbm.news.store import NewsStore
     ns = NewsStore(tmp_path / "db.sqlite3")
