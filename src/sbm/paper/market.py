@@ -264,8 +264,9 @@ class LiveMarketData(DbMarketData):
         self._quotes: dict[str, tuple[float | None, float | None]] = {}
         self._quotes_ts: dict[str, float] = {}
         self._cooldown_until = 0.0
+        self._fresh_down_until = 0.0
 
-    def _get(self, path: str, params: dict | None = None) -> dict | None:
+    def _get(self, path: str, params: dict | None = None, timeout: float = 15.0) -> dict | None:
         if time.monotonic() < self._cooldown_until:
             return None  # rate-limited recently: let Kalshi breathe, use what we have
         with self._lock:
@@ -274,7 +275,7 @@ class LiveMarketData(DbMarketData):
                 time.sleep(wait)
             self._last_req = time.monotonic()
         try:
-            r = self.http.get(f"{KALSHI_REST}{path}", params=params)
+            r = self.http.get(f"{KALSHI_REST}{path}", params=params, timeout=timeout)
         except Exception as e:  # network trouble: treat as no data this cycle
             log.warning("kalshi GET %s failed: %s", path, e)
             return None
@@ -304,10 +305,15 @@ class LiveMarketData(DbMarketData):
         hit = self._book_cache.get(ticker)
         if hit and time.monotonic() - hit[0] < 15:
             return hit[1]
-        return self._rest_book(ticker)
+        if time.monotonic() < self._fresh_down_until:
+            return None
+        book = self._rest_book(ticker, timeout=4.0)
+        if book is None:  # one slow answer must not turn into one per bet and stall the cycle
+            self._fresh_down_until = time.monotonic() + 30
+        return book
 
-    def _rest_book(self, ticker: str) -> Book | None:
-        d = self._get(f"/markets/{ticker}/orderbook", {"depth": 0})
+    def _rest_book(self, ticker: str, timeout: float = 15.0) -> Book | None:
+        d = self._get(f"/markets/{ticker}/orderbook", {"depth": 0}, timeout=timeout)
         if not d:
             return None
         ob = d.get("orderbook_fp") or {}

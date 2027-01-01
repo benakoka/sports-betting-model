@@ -491,8 +491,11 @@ def test_live_fresh_book_asks_kalshi_even_when_the_logged_book_looks_fine(tmp_pa
     con = _db(tmp_path)
     md = LiveMarketData(con)
     md.now_ms = T0
-    md._get = lambda path, params=None: {"orderbook_fp": {"yes_dollars": [["0.40", "5"]], "no_dollars": [["0.55", "5"]]}}
+    md._get = lambda path, params=None, timeout=15.0: {"orderbook_fp": {"yes_dollars": [["0.40", "5"]], "no_dollars": [["0.55", "5"]]}}
     assert md.book(HOME).best_bid("yes") == 0.30
     assert md.fresh_book(HOME).best_bid("yes") == 0.40
-    md._get = lambda path, params=None: None
+    md._get = lambda path, params=None, timeout=15.0: None
     assert md.fresh_book(AWAY) is None
+    calls = []
+    md._get = lambda path, params=None, timeout=15.0: calls.append(path)
+    assert md.fresh_book(AWAY) is None and calls == []  # backs off after a failure instead of waiting again
