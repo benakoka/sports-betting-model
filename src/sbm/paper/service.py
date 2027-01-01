@@ -143,7 +143,7 @@ def run(settings, *, cycle_s: float = 20.0, duration: float | None = None, refre
 
     open_h = float(os.environ.get("SBM_PAPER_OPEN_HOURS", "3"))  # how long before tip-off betting starts
     commands = Path(os.environ.get("SBM_PAPER_COMMANDS", db_path.parent / "paper_commands.json"))
-    cfg = EngineConfig(start_cash=start_cash, control_path=control, commands_path=commands,
+    cfg = EngineConfig(start_cash=start_cash, control_path=control, commands_path=commands, news_feed_check=True,
                        window=Window(open_before_ms=int(open_h * 3600_000)))
     engine = PaperEngine(con, md, cfg)
     stop = threading.Event()

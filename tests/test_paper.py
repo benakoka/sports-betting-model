@@ -410,3 +410,89 @@ def test_frozen_ws_book_is_not_trusted(tmp_path):
     _ws_snap(con, t, T0 + 6 * 60_000, 1, [[0.31, 40]], [[0.68, 50]])
     md.now_ms = T0 + 6 * 60_000 + 1000
     assert md.book(t) is not None
+
+
+def _feeds(con, report_ms, lineups_ms):
+    from sbm.news.store import SCHEMA
+    con.executescript(SCHEMA)
+    for s, ms in (("nba_injury_report", report_ms), ("nba_lineups", lineups_ms)):
+        con.execute("INSERT OR REPLACE INTO news_sources_status (source, last_ok_ms) VALUES (?,?)", (s, ms))
+    con.commit()
+
+
+def test_news_feed_hold_windows(tmp_path):
+    from sbm.paper.strategies import news_feed_hold
+    con = _db(tmp_path)
+    M = 60_000
+    slot = T0 - T0 % (15 * M)
+    assert news_feed_hold(con, T0)[0] is True  # never ran
+    _feeds(con, slot + 4_000, slot + 6 * M)
+    assert news_feed_hold(con, slot + 6 * M) is None
+    _feeds(con, slot + 4_000, slot + 14 * M)
+    assert news_feed_hold(con, slot + 14 * M)[0] is False      # next report about to land
+    _feeds(con, slot + 4_000, slot + 15 * M)
+    assert news_feed_hold(con, slot + 15 * M + 5_000)[0] is False  # due, not read yet
+    _feeds(con, slot + 4_000, slot + 21 * M)
+    assert news_feed_hold(con, slot + 21 * M) is None          # the league skipped one
+    _feeds(con, slot + 4_000, slot + 31 * M)
+    assert news_feed_hold(con, slot + 31 * M)[0] is True       # two missed: blind
+    _feeds(con, slot + 4_000, slot)
+    assert news_feed_hold(con, slot + 6 * M)[0] is True        # lineups not read for 6 min
+
+
+def test_blind_feed_stops_bets_and_pulls_bids_but_a_due_report_keeps_them(tmp_path):
+    con, eng = _prop_engine(tmp_path)
+    eng.cfg.news_feed_check = True
+    M = 60_000
+    slot = T0 - T0 % (15 * M)
+    t = slot + 6 * M
+    _prop(con, 1, 10, 0.60, 0.40, 0.50, ts=t - M)
+    _feeds(con, slot + 4_000, t - 10 * M)
+    eng.step(t)
+    assert con.execute("SELECT COUNT(*) FROM paper_orders").fetchone()[0] == 0
+    _feeds(con, slot + 4_000, t)
+    eng.step(t)
+    assert con.execute("SELECT status, order_type FROM paper_orders").fetchall()[0][:] == ("resting", "maker")
+    _feeds(con, slot + 4_000, slot + 14 * M)
+    eng.step(slot + 14 * M)
+    assert con.execute("SELECT status FROM paper_orders").fetchone()[0] == "resting"
+    eng.step(slot + 18 * M)
+    assert con.execute("SELECT status FROM paper_orders").fetchone()[0] == "cancelled"
+
+
+def test_late_cycle_never_fills_a_bid_after_it_expired(tmp_path):
+    con, eng = _prop_engine(tmp_path)
+    _prop(con, 1, 10, 0.60, 0.40, 0.50)
+    eng.step(T0)
+    o = con.execute("SELECT id, ticker, expires_ms, status FROM paper_orders").fetchone()
+    assert o[3] == "resting"
+    con.execute("INSERT INTO trades (venue, ticker, ts_ms, yes_price, count, taker_side, trade_id) VALUES"
+                " ('kalshi',?,?,0.01,1e6,'no','late')", (o[1], o[2] + 5 * 60_000))
+    eng.step(o[2] + 10 * 60_000)
+    assert con.execute("SELECT status, filled FROM paper_orders").fetchone()[:] == ("expired", 0)
+
+
+def test_price_is_confirmed_before_betting(tmp_path):
+    con, eng = _prop_engine(tmp_path)
+    _prop(con, 1, 10, 0.60, 0.40, 0.50)
+    eng.md.fresh_book = lambda t: Book(t, T0, [(0.60, 100)], [(0.38, 100)])  # the market already moved
+    eng.step(T0)
+    assert con.execute("SELECT COUNT(*) FROM paper_orders").fetchone()[0] == 0
+    eng.md.fresh_book = lambda t: None  # Kalshi didn't answer
+    eng.step(T0 + 20_000)
+    assert con.execute("SELECT COUNT(*) FROM paper_orders").fetchone()[0] == 0
+    del eng.md.fresh_book
+    eng.step(T0 + 40_000)
+    assert con.execute("SELECT COUNT(*) FROM paper_orders").fetchone()[0] == 1
+
+
+def test_live_fresh_book_asks_kalshi_even_when_the_logged_book_looks_fine(tmp_path):
+    from sbm.paper.market import LiveMarketData
+    con = _db(tmp_path)
+    md = LiveMarketData(con)
+    md.now_ms = T0
+    md._get = lambda path, params=None: {"orderbook_fp": {"yes_dollars": [["0.40", "5"]], "no_dollars": [["0.55", "5"]]}}
+    assert md.book(HOME).best_bid("yes") == 0.30
+    assert md.fresh_book(HOME).best_bid("yes") == 0.40
+    md._get = lambda path, params=None: None
+    assert md.fresh_book(AWAY) is None

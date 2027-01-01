@@ -156,6 +156,10 @@ class DbMarketData:
                 return None  # checkpoints of a frozen websocket book; the market traded since
         return Book(ticker, last, _sorted_desc(yes.items()), _sorted_desc(no.items()))
 
+    def fresh_book(self, ticker: str) -> Book | None:
+        """The book to trust right before betting; live, this asks Kalshi directly."""
+        return self.book(ticker)
+
     def _has_recent_trades(self, ticker: str, since_ms: int) -> bool:
         return self.con.execute(
             "SELECT 1 FROM trades WHERE venue=? AND ticker=? AND ts_ms>? AND ts_ms<=? LIMIT 1",
@@ -292,9 +296,20 @@ class LiveMarketData(DbMarketData):
         hit = self._book_cache.get(ticker)
         if hit and time.monotonic() - hit[0] < 15:
             return hit[1]
+        return self._rest_book(ticker) or b
+
+    def fresh_book(self, ticker: str) -> Book | None:
+        """Straight from Kalshi (at most 15 s old). The logged feed can run minutes
+        behind when the server is busy. None if Kalshi doesn't answer: don't bet."""
+        hit = self._book_cache.get(ticker)
+        if hit and time.monotonic() - hit[0] < 15:
+            return hit[1]
+        return self._rest_book(ticker)
+
+    def _rest_book(self, ticker: str) -> Book | None:
         d = self._get(f"/markets/{ticker}/orderbook", {"depth": 0})
         if not d:
-            return b
+            return None
         ob = d.get("orderbook_fp") or {}
         book = Book(ticker, int(time.time() * 1000),
                     _sorted_desc(ob.get("yes_dollars") or []), _sorted_desc(ob.get("no_dollars") or []))

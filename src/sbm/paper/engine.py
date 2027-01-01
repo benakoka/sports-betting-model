@@ -52,6 +52,7 @@ class EngineConfig:
     command_max_age_ms: int = 600_000      # ignore commands older than this (e.g. after downtime)
     equity_every_ms: int = 60_000
     skip_log_every_ms: int = 3600_000      # repeat the same "skipped" note at most hourly
+    news_feed_check: bool = False          # live: hold bets when the news feeds are behind or a report is due
     props_need_lineups: bool = True        # bet props only once nba.com lists both starting fives
 
     def settings_json(self) -> str:
@@ -392,9 +393,12 @@ class PaperEngine:
 
     # ------------------------------------------------------------------ resting orders
     def work_resting(self, aid: int, ts: int) -> None:
+        hold = self._feed_hold(ts)
         for o in self.con.execute(
                 "SELECT * FROM paper_orders WHERE account_id=? AND status='resting' ORDER BY id", (aid,)).fetchall():
             trades = self.md.trades(o["ticker"], o["last_trade_ms"] or o["ts_ms"], ts)
+            if o["expires_ms"]:  # the bid is gone at its expiry, even if this cycle runs late (never in-game)
+                trades = [t for t in trades if t.ts_ms <= o["expires_ms"]]
             remaining = o["count"] - o["filled"]
             n, q, last_fill = maker_progress(o["side"], o["price"], o["queue_ahead"] or 0.0, remaining, trades)
             last_seen = trades[-1].ts_ms if trades else (o["last_trade_ms"] or o["ts_ms"])
@@ -413,6 +417,9 @@ class PaperEngine:
             o = self.con.execute("SELECT * FROM paper_orders WHERE id=?", (o["id"],)).fetchone()
             if o["expires_ms"] and ts >= o["expires_ms"]:
                 self._close_order(o, ts, "expired", "pulled before tip-off")
+                continue
+            if hold and hold[0]:
+                self._close_order(o, ts, "cancelled", f"pulled for safety: {hold[1]}")
                 continue
             n = self._news_ms(o["game_key"], ts)
             if n is not None and n > o["ts_ms"]:
@@ -501,8 +508,23 @@ class PaperEngine:
                 out += fn(self.con, ts, self.cfg.window)
         return out
 
+    def _feed_hold(self, ts: int) -> tuple[bool, str] | None:
+        if not self.cfg.news_feed_check:
+            return None
+        try:
+            return S.news_feed_hold(self.con, ts)
+        except sqlite3.Error:  # can't tell: no new bets this cycle, keep the waiting ones
+            log.exception("reading news feed status failed")
+            return False, "the news feed status can't be read"
+
     def decide(self, acct: sqlite3.Row, equity: float, ts: int) -> None:
         aid = acct["id"]
+        hold = self._feed_hold(ts)
+        if hold:
+            cands = self.candidates(ts)
+            self._activity(aid, f"Waiting to place new bets: {hold[1]}." if cands
+                           else self._summary(cands, [], 0, 0, ts))
+            return
         busy_tickers = {r[0] for r in self.con.execute(
             "SELECT ticker FROM paper_positions WHERE account_id=? AND status='open'"
             " UNION SELECT ticker FROM paper_orders WHERE account_id=? AND status='resting'"
@@ -722,7 +744,7 @@ class PaperEngine:
             " WHERE g.account_id=? AND (o.status='resting' OR EXISTS (SELECT 1 FROM paper_positions p"
             " WHERE p.account_id=g.account_id AND p.ticker=o.ticker AND p.status='open'))", (aid,))]
 
-    def _evaluate(self, c: S.Candidate, aid: int, ts: int) -> dict | None:
+    def _evaluate(self, c: S.Candidate, aid: int, ts: int, book: Book | None = None) -> dict | None:
         rules = self.cfg.rules
         # Learning bets are for props only: Ben switched the game model effectively off.
         learnable = rules.learn and c.strategy == "prop_model"
@@ -735,13 +757,13 @@ class PaperEngine:
                 return None
         # Cheap screen on best bid/ask first, so we only pull full books for
         # markets where the model could clear the edge bar at all.
-        q = self.md.quote(c.ticker)
+        q = self.md.quote(c.ticker) if book is None else None
         if q is not None:
             yb, ya = q
             bid_side = yb if c.side == "yes" else (None if ya is None else round(1 - ya, 4))
             if bid_side is not None and c.p_model - bid_side < bar:
                 return None
-        book = self.md.book(c.ticker)
+        book = book or self.md.book(c.ticker)
         if book is None:
             return None
         mid_side = _side_mid(book, c.side)
@@ -813,6 +835,14 @@ class PaperEngine:
                        f"Skipped {label} {c.side.upper()} at {price * 100:.0f}c: edge "
                        f"{e['edge'] * 100:.1f}c but the {cap} leaves less than one contract.")
             return False
+        if not e.get("confirmed"):
+            # Check the price with Kalshi itself before betting: the logged feed can lag.
+            book = self.md.fresh_book(c.ticker)
+            base = dataclasses.replace(c, strategy=c.strategy.removesuffix("_learn"))
+            e2 = self._evaluate(base, aid, ts, book) if book else None
+            if e2 is None or bool(e2["learn"]) != bool(e.get("learn")):
+                return False
+            return self._place(acct, equity, {**e2, "cand": c, "confirmed": True}, ts)
         meta = {"group": c.group, "tip_ms": c.tip_ms}
         title = c.title or self._title(c)
         reason = (("Learning bet (tiny, tracked separately): edge below the normal bar. " if e.get("learn") else "")

@@ -147,6 +147,36 @@ def latest_news_ms(con: sqlite3.Connection, game_key: str | None, now_ms: int) -
     return int(row[0]) if row and row[0] is not None else None
 
 
+REPORT_SLOT_MS = 15 * 60_000     # the league publishes an injury report every 15 min, on the quarter hour
+REPORT_LEAD_MS = 2 * 60_000      # no new bets this close to the next one
+REPORT_LATE_MS = 5 * 60_000      # a slot with nothing after this was skipped by the league
+LINEUPS_STALE_MS = 3 * 60_000    # the lineup page is read every ~10 s on game days
+
+
+def news_feed_hold(con: sqlite3.Connection, now_ms: int) -> tuple[bool, str] | None:
+    """Why new bets should wait on the news feeds right now, or None.
+
+    Returns (blind, reason). Blind means the bot has really lost sight of the
+    news, so waiting bids should be pulled too; otherwise a report is just
+    about to land (or landing) and only new bets wait. Live only: the status
+    table holds the latest state, not history, so a replay can't use it."""
+    if not _table_exists(con, "news_sources_status"):
+        return True, "the injury news watcher has never run"
+    ok = dict(con.execute("SELECT source, COALESCE(last_ok_ms, 0) FROM news_sources_status"))
+    # ET is whole hours from UTC, so quarter hours line up
+    slot = now_ms - now_ms % REPORT_SLOT_MS
+    report, lineups = ok.get("nba_injury_report", 0), ok.get("nba_lineups", 0)
+    if report < slot - REPORT_SLOT_MS:
+        return True, "the official injury report hasn't been read for over 15 minutes"
+    if now_ms - lineups > LINEUPS_STALE_MS:
+        return True, "nba.com's lineups haven't been read for over 3 minutes"
+    if report < slot and now_ms - slot < REPORT_LATE_MS:
+        return False, "a new official injury report is due and hasn't been read yet"
+    if slot + REPORT_SLOT_MS - now_ms <= REPORT_LEAD_MS:
+        return False, "the next official injury report is less than 2 minutes away"
+    return None
+
+
 def lineups_known(con: sqlite3.Connection, game_key: str | None, now_ms: int) -> bool:
     """Has nba.com posted a starting five (expected or confirmed) for both
     teams? The prop model was trained on who actually started; fed only the
