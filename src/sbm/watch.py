@@ -4,13 +4,14 @@ systemd saying "active" has not meant "working" here (loops died or hung while
 the process stayed up), so this goes by the age of the data each service
 writes. It
   1. saves the result to data/watch.json, which the dashboard serves at
-     /api/ping so a check from outside needs neither ssh nor the PIN,
+     /api/ping so a check from outside needs no ssh (and no PIN if Ben
+     allows it: PING_PUBLIC in dashboard/server.py),
   2. keeps a history of problems with start and end times, so days with an
      outage can be flagged when the paper results are read,
   3. prints the one service that should be restarted, if any. The caller
      (deploy/sbm-watch.sh, root) does the restart.
 
-/api/ping is public: nothing here may contain money, bets or account details.
+/api/ping may be public: nothing here may contain money, bets or account details.
 Standard library only, so it stays cheap on the one-CPU server.
 """
 

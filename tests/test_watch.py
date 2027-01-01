@@ -110,7 +110,8 @@ def test_outages_have_start_and_end_and_gaps_are_seen():
     assert total == {"checks": 5, "with_problem": 2, "prices_over_60s": 2}
 
 
-def test_ping_is_public_and_has_no_money(con, tmp_path):
+def test_ping_needs_the_pin_unless_opened_and_has_no_money(con, tmp_path, monkeypatch):
+    from sbm.dashboard import server
     from sbm.dashboard.server import App, make_handler
     app = App(tmp_path / "market_data.sqlite3", sample_growth=False)
     app.auth.setup("135790")
@@ -119,6 +120,10 @@ def test_ping_is_public_and_has_no_money(con, tmp_path):
     url = f"http://127.0.0.1:{httpd.server_address[1]}/api/ping"
     try:
         assert watch.dashboard_ok(httpd.server_address[1])
+        with pytest.raises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(url)
+        assert e.value.code == 401
+        monkeypatch.setattr(server, "PING_PUBLIC", True)
         with pytest.raises(urllib.error.HTTPError) as e:
             urllib.request.urlopen(url)
         assert e.value.code == 503
