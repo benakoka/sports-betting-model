@@ -128,6 +128,11 @@ if [ -e /etc/sbm-archive-timer-off ] && [ ! -e /etc/sbm-archive-guarded ]; then
   rm -f /etc/sbm-archive-timer-off
 fi
 touch /etc/sbm-archive-guarded
+# No cleanup during game hours (noon-midnight PT); runs that started before the
+# noon safety stop existed are stopped here. Stopping mid-run is safe: it resumes.
+if [ "$(TZ=America/Los_Angeles date +%H)" -ge 12 ] && systemctl is-active -q sbm-archive; then
+  systemctl stop sbm-archive || true
+fi
 if [ -e /etc/sbm-archive-timer-off ]; then
   systemctl disable --now sbm-archive.timer 2>/dev/null || true
 else
