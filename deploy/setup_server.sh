@@ -137,6 +137,17 @@ systemctl set-property sbm-dashboard.service CPUWeight=300
 systemctl set-property sbm-paper.service CPUWeight=100
 systemctl enable sbm-logger sbm-news sbm-live sbm-dashboard sbm-paper
 # Touch /etc/sbm-archive-timer-off to keep the nightly cleanup off across deploys.
+# One time: the Dec 31 marker was set while the archive had no safety stops. Now
+# it stops itself (WAL, free space, noon PT), so clear that marker once.
+if [ -e /etc/sbm-archive-timer-off ] && [ ! -e /etc/sbm-archive-guarded ]; then
+  rm -f /etc/sbm-archive-timer-off
+fi
+touch /etc/sbm-archive-guarded
+# No cleanup from 10 AM PT on (betting opens ~11 AM for afternoon games); runs that started before the
+# 10 AM safety stop existed are stopped here. Stopping mid-run is safe: it resumes.
+if [ "$(TZ=America/Los_Angeles date +%-H)" -ge 10 ] && systemctl is-active -q sbm-archive; then
+  systemctl stop sbm-archive || true
+fi
 if [ -e /etc/sbm-archive-timer-off ]; then
   systemctl disable --now sbm-archive.timer 2>/dev/null || true
 else

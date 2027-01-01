@@ -272,3 +272,27 @@ def test_checkpoint_waits_while_wal_is_held_open(db, monkeypatch):
     calls["n"] = -100
     with pytest.raises(RuntimeError):
         archive.checkpoint(Busy(con), sleep=lambda s: None)
+
+
+def test_guard_stops_run_cleanly(db, monkeypatch):
+    from datetime import datetime
+    con = sqlite3.connect(db)
+    monkeypatch.setenv("SBM_ARCHIVE_STOP_HOUR_PT", "12")
+    archive.guard(con, now_pt=datetime(2027, 1, 1, 5, tzinfo=archive.PT))
+    with pytest.raises(archive.GuardStop):
+        archive.guard(con, now_pt=datetime(2027, 1, 1, 12, tzinfo=archive.PT))
+    monkeypatch.delenv("SBM_ARCHIVE_STOP_HOUR_PT")
+    monkeypatch.setattr(archive, "_wal_bytes", lambda c: 3 * 1024**3)
+    with pytest.raises(archive.GuardStop):
+        archive.guard(con)
+
+
+def test_run_records_safety_stop_and_resumes(db, monkeypatch):
+    monkeypatch.setenv("SBM_ARCHIVE_STOP_HOUR_PT", "0")   # always "past the stop hour"
+    out = archive.run(settings(db))
+    assert "stopped" in out
+    con = sqlite3.connect(db)
+    err, fin = con.execute("SELECT error, finished_ms FROM archive_runs ORDER BY id DESC").fetchone()
+    assert err.startswith("stopped early") and fin
+    monkeypatch.delenv("SBM_ARCHIVE_STOP_HOUR_PT")
+    assert "stopped" not in archive.run(settings(db))

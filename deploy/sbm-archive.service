@@ -17,3 +17,5 @@ IOSchedulingClass=idle
 MemoryMax=700M
 # A normal night is well under an hour; catching up on a backlog can take most of a day.
 TimeoutStartSec=14h
+# Safety stops (src/sbm/archive.py guard): WAL over 2 GB, under 3 GB free, or past 10 AM PT.
+Environment=SBM_ARCHIVE_STOP_HOUR_PT=10

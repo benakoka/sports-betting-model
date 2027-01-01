@@ -25,6 +25,7 @@ import hashlib
 import logging
 import os
 import sqlite3
+import shutil
 import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -138,6 +139,8 @@ def connect(db_path: Path) -> sqlite3.Connection:
 
 WAL_SOFT_LIMIT = 256 * 1024 * 1024   # above this, stop writing until the WAL resets
 WAL_WAIT_MAX_S = 3 * 3600            # give up waiting (the run resumes next night)
+WAL_HARD_LIMIT = 2 * 1024**3         # stop outright past this
+MIN_FREE_BYTES = 3 * 1024**3         # stop if the database's disk gets this low
 
 
 def _wal_bytes(con: sqlite3.Connection) -> int:
@@ -146,6 +149,27 @@ def _wal_bytes(con: sqlite3.Connection) -> int:
         return os.path.getsize(f"{path}-wal") if path else 0
     except OSError:
         return 0
+
+
+class GuardStop(RuntimeError):
+    """A safety limit was hit; the run stops cleanly and resumes next night."""
+
+
+def guard(con: sqlite3.Connection, now_pt: datetime | None = None) -> None:
+    """Limits that let the nightly run go unsupervised: stop before games, and
+    stop if the WAL or the disk gets near trouble. Everything done so far is
+    kept; the next run picks up where this one stopped."""
+    wal = _wal_bytes(con)
+    if wal > WAL_HARD_LIMIT:
+        raise GuardStop(f"WAL at {wal / 1e9:.1f} GB, over the 2 GB limit")
+    path = con.execute("PRAGMA database_list").fetchone()[2]
+    if path:
+        free = shutil.disk_usage(os.path.dirname(path)).free
+        if free < MIN_FREE_BYTES:
+            raise GuardStop(f"only {free / 1e9:.1f} GB free on the database disk")
+    stop = os.environ.get("SBM_ARCHIVE_STOP_HOUR_PT")  # set in sbm-archive.service
+    if stop and (now_pt or datetime.now(PT)).hour >= int(stop):
+        raise GuardStop(f"past {stop}:00 Pacific; stopping before games")
 
 
 def checkpoint(con: sqlite3.Connection, sleep=time.sleep) -> None:
@@ -163,10 +187,11 @@ def checkpoint(con: sqlite3.Connection, sleep=time.sleep) -> None:
         except sqlite3.Error as e:
             log.debug("checkpoint failed: %s", e)
             busy = 1
+        guard(con)
         if not busy or _wal_bytes(con) <= WAL_SOFT_LIMIT:
             return
         if waited >= WAL_WAIT_MAX_S:
-            raise RuntimeError("WAL stayed over its limit for 3 h; stopping so it can't fill the disk")
+            raise GuardStop("WAL stayed over its limit for 3 h")
         if waited == 0:
             log.info("WAL at %.0f MB and another reader holds it; pausing writes", _wal_bytes(con) / 1e6)
         sleep(15)
@@ -403,6 +428,14 @@ def run(s: ArchiveSettings, tables: list[str] | None = None, dry_run: bool = Fal
                 summary["wal_checkpoint"] = str(e)
         if run_id:
             con.execute("UPDATE archive_runs SET finished_ms=? WHERE id=?", (now_ms(), run_id))
+            con.commit()
+    except GuardStop as e:
+        # A safety stop, not a failure: work so far is kept and the next run resumes.
+        log.warning("archive stopped early: %s", e)
+        summary["stopped"] = str(e)
+        if run_id:
+            con.execute("UPDATE archive_runs SET error=?, finished_ms=? WHERE id=?",
+                        (f"stopped early: {e}"[:500], now_ms(), run_id))
             con.commit()
     except Exception as e:
         if run_id:
