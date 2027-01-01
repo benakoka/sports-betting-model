@@ -12,9 +12,10 @@
   GET /api/paper        paper-trading account;  POST /api/paper {"action": pause|resume|reset}
   GET /img/team/<KALSHI_CODE>.png     team logo (cached from ESPN, monogram fallback)
   GET /img/player/<ESPN_ID>.png?i=AB  player headshot (cached, initials fallback)
+  GET /api/ping         is everything working (data ages, problems, outages; no bets or money)
   GET  /api/auth        PIN lock state;  POST /api/setup, /api/login, /api/logout
 
-Everything except the PIN screen, icons and manifest needs the session cookie
+Everything except the PIN screen, icons and manifest (and /api/ping if PING_PUBLIC) needs the session cookie
 from a correct 6-digit PIN (see auth.py), so the site can be published with
 `tailscale funnel` without a VPN on the phone. The PIN can only be created
 when the request did not come through Funnel.
@@ -40,6 +41,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from . import auth as pin_auth
+from .. import watch
 from . import data, live_view, paper, spots
 from .teams import ImageCache
 
@@ -55,6 +57,10 @@ mimetypes.add_type("application/manifest+json", ".webmanifest")
 COMPRESSIBLE = {"application/json", "text/html", "text/css", "text/javascript", "application/javascript",
                 "image/svg+xml", "application/manifest+json"}
 PUBLIC = {"/login.html", "/manifest.webmanifest", "/icon-180.png", "/icon-192.png", "/icon-512.png", "/sw.js"}
+
+
+# True lets /api/ping answer without the PIN, for a daily check from outside. Ben decides.
+PING_PUBLIC = False
 
 
 def client_allowed(addr: str) -> bool:
@@ -486,6 +492,10 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
             url = urlparse(self.path)
             if url.path == "/api/auth":
                 self._json(200, {**app.auth.status(), "signed_in": app.auth.check(self._token())})
+                return
+            if url.path == "/api/ping" and (PING_PUBLIC or app.auth.check(self._token())):  # a file written every 5 min, so strangers can't cause load
+                out = watch.ping(app.db_path.parent)
+                self._json(200 if out else 503, out or {"error": "no check yet"})
                 return
             if not app.auth.check(self._token()):
                 if url.path in PUBLIC:

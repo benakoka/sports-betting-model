@@ -66,14 +66,14 @@ else
   need() { for s in "$@"; do case " $RESTART " in *" $s "*) ;; *) RESTART="$RESTART $s" ;; esac; done; }
   while IFS= read -r f; do
     case "$f" in
-      src/sbm/dashboard/*) need sbm-dashboard ;;
+      src/sbm/dashboard/*|src/sbm/watch.py) need sbm-dashboard ;;
       # The paper trader's own code is only run by sbm-paper and the dashboard.
       src/sbm/paper/*) need sbm-paper sbm-dashboard ;;
       src/sbm/collector.py|src/sbm/venues/kalshi/ws.py) need sbm-logger ;;
       src/sbm/live/service.py|src/sbm/live/store.py) need sbm-live ;;
       src/sbm/news/watcher.py|src/sbm/news/store.py|src/sbm/news/sources/*) need sbm-news ;;
       src/sbm/keepalive.py|src/sbm/storage.py) need sbm-logger sbm-live sbm-news ;;
-      src/sbm/archive.py|deploy/sbm-archive.*|deploy/setup_server.sh|deploy/setup_autoupdate.sh) ;;
+      src/sbm/archive.py|deploy/sbm-archive.*|deploy/sbm-watch.*|deploy/setup_server.sh|deploy/setup_autoupdate.sh) ;;
       tests/*|docs/*|.env.example) ;;
       */*) need sbm-logger sbm-news sbm-live sbm-dashboard sbm-paper ;;
       *.md) ;;
@@ -91,6 +91,8 @@ rm -rf "$tmp"
 mkdir -p "$APP/data"
 [ -f "$APP/.env" ] || cp "$APP/.env.example" "$APP/.env"
 chmod 600 "$APP/.env"
+# Which commit is running (git archive stores it in the tarball), for /api/ping.
+{ gzip -dc "$TARBALL" 2>/dev/null | git get-tar-commit-id >"$APP/data/deployed_rev" 2>/dev/null; } || true
 chown -R sbm:sbm "$APP"
 
 echo "== python env"
@@ -107,6 +109,9 @@ cp "$APP/deploy/sbm-live.service" /etc/systemd/system/sbm-live.service
 cp "$APP/deploy/sbm-paper.service" /etc/systemd/system/sbm-paper.service
 cp "$APP/deploy/sbm-archive.service" /etc/systemd/system/sbm-archive.service
 cp "$APP/deploy/sbm-archive.timer" /etc/systemd/system/sbm-archive.timer
+cp "$APP/deploy/sbm-watch.service" /etc/systemd/system/sbm-watch.service
+cp "$APP/deploy/sbm-watch.timer" /etc/systemd/system/sbm-watch.timer
+install -m 755 "$APP/deploy/sbm-watch.sh" /usr/local/bin/sbm-watch
 systemctl daemon-reload
 # Who gets the CPU when there isn't enough (the server is one small shared core): prices,
 # scores and news before the prediction models, which can run a bit longer instead.
@@ -123,6 +128,7 @@ else
   systemctl enable --now sbm-archive.timer
 fi
 [ -n "$RESTART" ] && systemctl restart $RESTART
+systemctl enable --now sbm-watch.timer
 
 echo "== Kalshi reachability from this server"
 curl -s -o /dev/null -w "exchange/status HTTP %{http_code}\n" https://external-api.kalshi.com/trade-api/v2/exchange/status || true

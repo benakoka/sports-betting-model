@@ -1,0 +1,9 @@
+# Health check by data age, and restart of a service that hangs (src/sbm/watch.py).
+[Unit]
+Description=Check that every part is really working
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/sbm-watch
+TimeoutStartSec=4min
