@@ -34,7 +34,8 @@ log = logging.getLogger(__name__)
 
 
 class PredictionRefresher(threading.Thread):
-    """Re-runs the prediction commands on a schedule while games are near."""
+    """Re-runs the prediction commands on a schedule while games are near.
+    While a game is live, only injury or lineup news starts a run."""
 
     def __init__(self, db_path: Path, stop: threading.Event, *, game_every_s: float = 3600,
                  props_every_s: float = 1800, lookahead_h: float = 30.0):
@@ -79,6 +80,25 @@ class PredictionRefresher(threading.Thread):
             log.debug("news check failed: %s", e)
             return False
 
+    def _game_live(self) -> bool:
+        """Is a game being played right now? The server has one slow CPU, and a
+        model run takes it from the price feed for 20-50 minutes."""
+        try:
+            con = schema.connect(str(self.db_path))
+            try:
+                t = now_ms()
+                # recent updates only, so a game whose feed died can't hold the schedule
+                # (45 min: the score row doesn't change during halftime)
+                return con.execute(
+                    """SELECT 1 FROM live_games WHERE period>=1 AND final_ms IS NULL
+                       AND start_ms BETWEEN ? AND ? AND updated_ms>? LIMIT 1""",
+                    (t - 5 * 3600_000, t + 1800_000, t - 45 * 60_000)).fetchone() is not None
+            finally:
+                con.close()
+        except Exception as e:  # no live tables yet: just keep the schedule
+            log.debug("live game check failed: %s", e)
+            return False
+
     def _games_soon(self) -> bool:
         try:
             con = schema.connect(str(self.db_path))
@@ -105,7 +125,8 @@ class PredictionRefresher(threading.Thread):
                     if self.stop.is_set():
                         break
                     since = time.monotonic() - self.last_run.get(name, -1e9)
-                    due = since >= every
+                    # while a game is live only injury/lineup news starts a run
+                    due = since >= every and not self._game_live()
                     if not due and name in self.news_min_gap_s and since >= self.news_min_gap_s[name]:
                         due = self._news_since(self.last_start_ms.get(name, 0))
                         if due:
