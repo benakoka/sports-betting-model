@@ -128,9 +128,9 @@ if [ -e /etc/sbm-archive-timer-off ] && [ ! -e /etc/sbm-archive-guarded ]; then
   rm -f /etc/sbm-archive-timer-off
 fi
 touch /etc/sbm-archive-guarded
-# No cleanup during game hours (noon-midnight PT); runs that started before the
-# noon safety stop existed are stopped here. Stopping mid-run is safe: it resumes.
-if [ "$(TZ=America/Los_Angeles date +%H)" -ge 12 ] && systemctl is-active -q sbm-archive; then
+# No cleanup from 10 AM PT on (betting opens ~11 AM for afternoon games); runs that started before the
+# 10 AM safety stop existed are stopped here. Stopping mid-run is safe: it resumes.
+if [ "$(TZ=America/Los_Angeles date +%-H)" -ge 10 ] && systemctl is-active -q sbm-archive; then
   systemctl stop sbm-archive || true
 fi
 if [ -e /etc/sbm-archive-timer-off ]; then
