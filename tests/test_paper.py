@@ -531,3 +531,19 @@ def test_live_fresh_book_asks_kalshi_even_when_the_logged_book_looks_fine(tmp_pa
     calls = []
     md._get = lambda path, params=None, timeout=15.0: calls.append(path)
     assert md.fresh_book(AWAY) is None and calls == []  # backs off after a failure instead of waiting again
+
+
+def test_slow_cycle_rechecks_the_clock_and_news_at_the_moment_of_the_bet(tmp_path):
+    con, eng = _prop_engine(tmp_path)
+    _prop(con, 1, 10, 0.60, 0.40, 0.50)
+    n = lambda: con.execute("SELECT COUNT(*) FROM paper_orders").fetchone()[0]
+    eng.cfg.clock = lambda: TIP + 60_000  # the cycle started in time but got here after tip-off
+    eng.step(T0)
+    assert n() == 0
+    _news(tmp_path, T0 + 30_000)  # news landed after the cycle started
+    eng.cfg.clock = lambda: T0 + 60_000
+    eng.step(T0)
+    assert n() == 0
+    con.execute("DELETE FROM news_events")
+    eng.step(T0)
+    assert con.execute("SELECT ts_ms FROM paper_orders").fetchone()[0] == T0 + 60_000  # stamped when placed

@@ -25,6 +25,7 @@ import sqlite3
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from typing import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -53,6 +54,9 @@ class EngineConfig:
     equity_every_ms: int = 60_000
     skip_log_every_ms: int = 3600_000      # repeat the same "skipped" note at most hourly
     news_feed_check: bool = False          # live: hold bets when the news feeds are behind or a report is due
+    # Live: the real time. A cycle can take minutes on a busy server, so the time it
+    # started is too old for the last checks before a bet. None (replay): cycle time.
+    clock: Callable[[], int] | None = None
     props_need_lineups: bool = True        # bet props only once nba.com lists both starting fives
 
     def settings_json(self) -> str:
@@ -393,9 +397,10 @@ class PaperEngine:
 
     # ------------------------------------------------------------------ resting orders
     def work_resting(self, aid: int, ts: int) -> None:
-        hold = self._feed_hold(ts)
         for o in self.con.execute(
                 "SELECT * FROM paper_orders WHERE account_id=? AND status='resting' ORDER BY id", (aid,)).fetchall():
+            ts = self._tick(ts)
+            hold = self._feed_hold(ts)
             trades = self.md.trades(o["ticker"], o["last_trade_ms"] or o["ts_ms"], ts)
             if o["expires_ms"]:  # the bid is gone at its expiry, even if this cycle runs late (never in-game)
                 trades = [t for t in trades if t.ts_ms <= o["expires_ms"]]
@@ -507,6 +512,21 @@ class PaperEngine:
             if fn:
                 out += fn(self.con, ts, self.cfg.window)
         return out
+
+    def _tick(self, ts: int) -> int:
+        """The time right now, also for the market data (never before `ts`)."""
+        if self.cfg.clock is None:
+            return ts
+        self.md.now_ms = max(ts, self.cfg.clock())
+        return self.md.now_ms
+
+    def _still_ok(self, c: S.Candidate, ts: int) -> bool:
+        """The pre-bet checks again, at the moment of the bet: tip-off still ahead,
+        no report due or feed gone quiet, no news since the projection."""
+        if c.tip_ms - ts < self.cfg.window.close_before_ms or self._feed_hold(ts):
+            return False
+        n = self._news_ms(c.game_key, ts)
+        return n is None or c.pred_ms >= n
 
     def _feed_hold(self, ts: int) -> tuple[bool, str] | None:
         if not self.cfg.news_feed_check:
@@ -843,6 +863,9 @@ class PaperEngine:
             if e2 is None or bool(e2["learn"]) != bool(e.get("learn")):
                 return False
             return self._place(acct, equity, {**e2, "cand": c, "confirmed": True}, ts)
+        ts = self._tick(ts)
+        if not self._still_ok(c, ts):
+            return False
         meta = {"group": c.group, "tip_ms": c.tip_ms}
         title = c.title or self._title(c)
         reason = (("Learning bet (tiny, tracked separately): edge below the normal bar. " if e.get("learn") else "")
