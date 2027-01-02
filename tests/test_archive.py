@@ -296,3 +296,33 @@ def test_run_records_safety_stop_and_resumes(db, monkeypatch):
     assert err.startswith("stopped early") and fin
     monkeypatch.delenv("SBM_ARCHIVE_STOP_HOUR_PT")
     assert "stopped" not in archive.run(settings(db))
+
+
+def test_stopped_run_still_prunes_what_it_archived(db, monkeypatch):
+    # Prune each verified chunk right away, so a run stopped mid-table frees pages.
+    s = settings(db, prune=True)
+    s.chunk_rows = {t: 1 for t in archive.TABLES}
+    calls = {"n": 0}
+    real = archive.export_chunk
+
+    def export_then_stop(*a, **k):
+        calls["n"] += 1
+        if calls["n"] > 1:
+            raise archive.GuardStop("test stop")
+        return real(*a, **k)
+
+    monkeypatch.setattr(archive, "export_chunk", export_then_stop)
+    out = archive.run(s)
+    assert "stopped" in out
+    con = sqlite3.connect(db)
+    files, archived, pruned = con.execute(
+        "SELECT files, rows_archived, rows_pruned FROM archive_runs ORDER BY id DESC").fetchone()
+    assert files >= 1 and archived >= 1 and pruned == archived
+
+
+def test_low_disk_prunes_pending_but_skips_export(db, monkeypatch):
+    archive.run(settings(db))                       # archive, no prune
+    monkeypatch.setattr(archive, "_free_bytes", lambda c: 2 * 1024**3)  # under 3 GB, over 1 GB
+    out = archive.run(settings(db, prune=True))
+    assert "stopped" not in out
+    assert sum(t["rows_pruned"] for t in out["tables"].values()) > 0
