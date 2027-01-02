@@ -462,6 +462,7 @@ class PaperEngine:
     # ------------------------------------------------------------------ marks
     def mark(self, aid: int, ts: int) -> float:
         total = 0.0
+        marks = []
         for p in self.con.execute(
                 "SELECT * FROM paper_positions WHERE account_id=? AND status='open'", (aid,)).fetchall():
             book = self.md.book(p["ticker"])
@@ -470,8 +471,11 @@ class PaperEngine:
                 mark = p["mark_price"] if p["mark_price"] is not None else p["avg_price"]
                 if book is not None:
                     mark = 0.0  # nobody bids for our side: it can't be sold right now
-            self.con.execute("UPDATE paper_positions SET mark_price=?, mark_ms=? WHERE id=?", (mark, ts, p["id"]))
+            marks.append((mark, ts, p["id"]))
             total += p["count"] * mark
+        if marks:  # prices are read first: one short write, not a commit per bet
+            with self._tx():
+                self.con.executemany("UPDATE paper_positions SET mark_price=?, mark_ms=? WHERE id=?", marks)
         return total
 
     def _positions_value(self, aid: int) -> float:

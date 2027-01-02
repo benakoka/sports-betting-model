@@ -166,6 +166,9 @@ def connect(path: str) -> sqlite3.Connection:
     con.execute("PRAGMA busy_timeout=30000")
     if str(path) != ":memory:":
         con.execute("PRAGMA journal_mode=WAL")
+        # Like the other services: don't wait for the disk on every small commit while
+        # holding the write lock. A power cut can lose the last moments, not corrupt.
+        con.execute("PRAGMA synchronous=NORMAL")
     # The logger's tables too (all CREATE IF NOT EXISTS), so the engine runs
     # against a fresh database before the logger has written anything.
     from ..storage import SCHEMA as LOGGER_SCHEMA
