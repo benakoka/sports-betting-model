@@ -140,7 +140,8 @@ def connect(db_path: Path) -> sqlite3.Connection:
 WAL_SOFT_LIMIT = 256 * 1024 * 1024   # above this, stop writing until the WAL resets
 WAL_WAIT_MAX_S = 3 * 3600            # give up waiting (the run resumes next night)
 WAL_HARD_LIMIT = 2 * 1024**3         # stop outright past this
-MIN_FREE_BYTES = 3 * 1024**3         # stop if the database's disk gets this low
+MIN_FREE_BYTES = 3 * 1024**3         # stop exporting if the database's disk gets this low
+MIN_FREE_PRUNE = 1 * 1024**3         # pruning frees pages, so it may go on lower (WAL limits still hold)
 
 
 def _wal_bytes(con: sqlite3.Connection) -> int:
@@ -151,28 +152,33 @@ def _wal_bytes(con: sqlite3.Connection) -> int:
         return 0
 
 
+def _free_bytes(con: sqlite3.Connection) -> int | None:
+    path = con.execute("PRAGMA database_list").fetchone()[2]
+    return shutil.disk_usage(os.path.dirname(path)).free if path else None
+
+
 class GuardStop(RuntimeError):
     """A safety limit was hit; the run stops cleanly and resumes next night."""
 
 
-def guard(con: sqlite3.Connection, now_pt: datetime | None = None) -> None:
+def guard(con: sqlite3.Connection, now_pt: datetime | None = None,
+          min_free: int | None = None) -> None:
     """Limits that let the nightly run go unsupervised: stop before games, and
     stop if the WAL or the disk gets near trouble. Everything done so far is
     kept; the next run picks up where this one stopped."""
     wal = _wal_bytes(con)
     if wal > WAL_HARD_LIMIT:
         raise GuardStop(f"WAL at {wal / 1e9:.1f} GB, over the 2 GB limit")
-    path = con.execute("PRAGMA database_list").fetchone()[2]
-    if path:
-        free = shutil.disk_usage(os.path.dirname(path)).free
-        if free < MIN_FREE_BYTES:
+    free = _free_bytes(con)
+    if free is not None:
+        if free < (MIN_FREE_BYTES if min_free is None else min_free):
             raise GuardStop(f"only {free / 1e9:.1f} GB free on the database disk")
     stop = os.environ.get("SBM_ARCHIVE_STOP_HOUR_PT")  # set in sbm-archive.service
     if stop and (now_pt or datetime.now(PT)).hour >= int(stop):
         raise GuardStop(f"past {stop}:00 Pacific; stopping before games")
 
 
-def checkpoint(con: sqlite3.Connection, sleep=time.sleep) -> None:
+def checkpoint(con: sqlite3.Connection, sleep=time.sleep, min_free: int | None = None) -> None:
     """Fold the WAL back into the database, and if it has grown past
     WAL_SOFT_LIMIT, wait (doing no writes) until a checkpoint can reset it.
 
@@ -181,21 +187,45 @@ def checkpoint(con: sqlite3.Connection, sleep=time.sleep) -> None:
     pile up in it at ~0.4 GB/min (Dec 29 and 31). So we only add to the WAL
     while it stays small, and pause while something else holds it open."""
     waited = 0.0
+    page = con.execute("PRAGMA page_size").fetchone()[0]
     while True:
-        try:
-            busy = con.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
-        except sqlite3.Error as e:
-            log.debug("checkpoint failed: %s", e)
-            busy = 1
-        guard(con)
-        if not busy or _wal_bytes(con) <= WAL_SOFT_LIMIT:
+        behind = _checkpoint_nowait(con) * page
+        guard(con, min_free=min_free)
+        if behind <= WAL_SOFT_LIMIT:
             return
         if waited >= WAL_WAIT_MAX_S:
             raise GuardStop("WAL stayed over its limit for 3 h")
         if waited == 0:
-            log.info("WAL at %.0f MB and another reader holds it; pausing writes", _wal_bytes(con) / 1e6)
+            log.info("WAL has %.0f MB not yet folded back; another reader holds it; pausing writes", behind / 1e6)
         sleep(15)
         waited += 15
+
+
+def _checkpoint_nowait(con: sqlite3.Connection) -> int:
+    """Checkpoint without ever blocking the logger; return the WAL frames still
+    not folded into the database.
+
+    TRUNCATE/RESTART take the writer lock and hold it while they wait for
+    readers (up to busy_timeout), which froze the logger's writes on Jan 2. So:
+    PASSIVE (never blocks), then TRUNCATE only with a zero busy timeout, which
+    shrinks the file when no one is reading and otherwise gives up at once."""
+    try:
+        busy, frames, done = con.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
+    except sqlite3.Error as e:
+        log.debug("passive checkpoint failed: %s", e)
+        return 1 << 30
+    if frames <= 0:
+        return 0
+    if done >= frames:
+        timeout = con.execute("PRAGMA busy_timeout").fetchone()[0]
+        try:
+            con.execute("PRAGMA busy_timeout=0")
+            con.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        except sqlite3.Error:
+            pass
+        finally:
+            con.execute(f"PRAGMA busy_timeout={int(timeout)}")
+    return max(frames - done, 0)
 
 
 def boundary_id(con: sqlite3.Connection, table: str, cutoff: int) -> int | None:
@@ -355,7 +385,7 @@ def prune_file(con: sqlite3.Connection, s: ArchiveSettings, rec: dict) -> int:
         deleted += con.execute("SELECT changes()").fetchone()[0]
         con.commit()
         if (i // s.delete_batch) % 4 == 3:  # every 20k rows: keeps each checkpoint short
-            checkpoint(con)
+            checkpoint(con, min_free=MIN_FREE_PRUNE)
         time.sleep(0.02)
     if deleted != n:
         log.warning("%s: expected to delete %d rows, deleted %d", rec["file"], n, deleted)
@@ -390,40 +420,66 @@ def run(s: ArchiveSettings, tables: list[str] | None = None, dry_run: bool = Fal
             t = {"cutoff": datetime.fromtimestamp(cut / 1000, PT).isoformat(), "from_id": start,
                  "to_id": (bound - 1) if bound else None, "files": 0, "rows_archived": 0, "rows_pruned": 0}
             summary["tables"][table] = t
-            if bound is None or start >= bound:
-                pass
-            elif dry_run:
-                t["rows_to_archive"] = con.execute(
-                    f"SELECT COUNT(*) FROM {table} WHERE id >= ? AND id < ?", (start, bound)).fetchone()[0]
-            else:
-                step = (s.chunk_rows or {}).get(table) or DEFAULT_CHUNK_ROWS[table]
-                lo = start
-                while lo < bound:
-                    hi = min(lo + step - 1, bound - 1)
-                    recs = export_chunk(con, s, table, lo, hi)
-                    t["files"] += len(recs)
-                    t["rows_archived"] += sum(r["rows"] for r in recs)
-                    log.info("%s: archived ids %d-%d (%d files)", table, lo, hi, len(recs))
-                    lo = hi + 1
-                    checkpoint(con)
-            if s.prune and not dry_run:
+            if dry_run:
+                if bound is not None and start < bound:
+                    t["rows_to_archive"] = con.execute(
+                        f"SELECT COUNT(*) FROM {table} WHERE id >= ? AND id < ?", (start, bound)).fetchone()[0]
+                continue
+
+            def save_counts() -> None:
+                # After every chunk, so a run that is stopped still shows what it did.
+                if run_id:
+                    con.execute("UPDATE archive_runs SET files=files+?, rows_archived=rows_archived+?,"
+                                " rows_pruned=rows_pruned+? WHERE id=?",
+                                (t["files"] - saved[0], t["rows_archived"] - saved[1],
+                                 t["rows_pruned"] - saved[2], run_id))
+                    con.commit()
+                saved[:] = [t["files"], t["rows_archived"], t["rows_pruned"]]
+
+            def prune_pending() -> None:
+                # Prune every verified file as soon as it exists, so a run that stops
+                # early (10 AM, low disk) has still freed pages for tonight's writes.
+                if not s.prune or dry_run:
+                    return
                 pending = con.execute(
                     "SELECT table_name, file, min_id, max_id, sha256 FROM archive_files"
                     " WHERE table_name=? AND pruned_ms IS NULL ORDER BY min_id", (table,)).fetchall()
                 for tn, f, a, b, sha in pending:
                     t["rows_pruned"] += prune_file(con, s, {"table_name": tn, "file": f, "min_id": a,
                                                             "max_id": b, "sha256": sha})
-                    checkpoint(con)
-            if run_id:
-                con.execute("UPDATE archive_runs SET files=files+?, rows_archived=rows_archived+?,"
-                            " rows_pruned=rows_pruned+? WHERE id=?",
-                            (t["files"], t["rows_archived"], t["rows_pruned"], run_id))
-                con.commit()
+                    checkpoint(con, min_free=MIN_FREE_PRUNE)
+                    save_counts()
+
+            saved = [0, 0, 0]
+            prune_pending()  # files left from an earlier, stopped run
+            if bound is not None and start < bound:
+                step = (s.chunk_rows or {}).get(table) or DEFAULT_CHUNK_ROWS[table]
+                lo = start
+                while lo < bound:
+                    free = _free_bytes(con)
+                    # Pages freed by pruning are reused before the file grows, so count them.
+                    reusable = con.execute("PRAGMA freelist_count").fetchone()[0] * \
+                        con.execute("PRAGMA page_size").fetchone()[0]
+                    if free is not None and (free + reusable < MIN_FREE_BYTES or free < MIN_FREE_PRUNE):
+                        # Exporting adds WAL; with the disk this low, only prune.
+                        log.warning("%s: %.1f GB free, skipping export, pruning only", table, free / 1e9)
+                        summary["export_skipped"] = f"{free / 1e9:.1f} GB free"
+                        break
+                    hi = min(lo + step - 1, bound - 1)
+                    recs = export_chunk(con, s, table, lo, hi)
+                    t["files"] += len(recs)
+                    t["rows_archived"] += sum(r["rows"] for r in recs)
+                    log.info("%s: archived ids %d-%d (%d files)", table, lo, hi, len(recs))
+                    lo = hi + 1
+                    save_counts()
+                    checkpoint(con, min_free=MIN_FREE_PRUNE)
+                    prune_pending()
+            save_counts()
         if s.prune and not dry_run:
             # Fold the WAL back into the main file and shrink it to zero, so the
             # deletes don't leave a multi-GB -wal behind. Passive if readers block it.
             try:
-                summary["wal_checkpoint"] = con.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+                summary["wal_checkpoint"] = _checkpoint_nowait(con)
             except sqlite3.Error as e:
                 summary["wal_checkpoint"] = str(e)
         if run_id:

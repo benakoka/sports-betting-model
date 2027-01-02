@@ -23,10 +23,13 @@ Feature groups
 
 from __future__ import annotations
 
+import hashlib
 import logging
+import pickle
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import date
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -134,6 +137,50 @@ class _PlayerModel:
             p.last_team_game = team_game_index
 
 
+_BOX_COLS = ["game_id", "team_id", "athlete_id", "minutes", "did_not_play", "plus_minus", "points",
+             "field_goals_made", "field_goals_attempted", "free_throws_made", "free_throws_attempted",
+             "offensive_rebounds", "defensive_rebounds", "steals", "assists", "blocks", "fouls", "turnovers"]
+_GAME_COLS = ["game_id", "season", "day", "tip_utc", "home_id", "away_id", "neutral_site",
+              "home_score", "away_score", "h_poss", "a_poss"]
+RESUME_DAYS = 7  # re-walk the last week every time: recent box scores still get corrected
+
+
+def _past_sig(g: pd.DataFrame, pb: pd.DataFrame | None, day: int, cfg: FeatureConfig) -> str:
+    """Identifies everything the walk has seen before `day`, and the code that walks."""
+    h = hashlib.sha256(repr((cfg, pd.__version__, np.__version__)).encode())
+    from .. import ratings
+    for f in (__file__, ratings.__file__):
+        h.update(Path(f).read_bytes())
+    past = g[g.day < day]
+    h.update(pd.util.hash_pandas_object(past[_GAME_COLS], index=False).values.tobytes())
+    if pb is not None:
+        rows = pb.loc[pb.game_id.isin(past.game_id), _BOX_COLS]
+        h.update(pd.util.hash_pandas_object(rows, index=False).values.tobytes())
+    return h.hexdigest()
+
+
+def _load_walk(path: Path, g, pb, latest_day: int, cfg) -> dict | None:
+    """The saved walk, if nothing it was built from has changed since."""
+    try:
+        c = pickle.loads(path.read_bytes())
+        if c["day"] <= latest_day and c["sig"] == _past_sig(g, pb, c["day"], cfg):
+            return c
+    except FileNotFoundError:
+        pass
+    except Exception as e:  # damaged or from another version: walk from the start
+        log.warning("saved game features unreadable (%s); rebuilding", e)
+    return None
+
+
+def _save_walk(path: Path, walk: dict) -> None:
+    try:
+        tmp = path.with_suffix(".tmp")
+        tmp.write_bytes(pickle.dumps(walk))
+        tmp.replace(path)
+    except OSError as e:  # a full disk must not stop the predictions
+        log.warning("can't save game features (%s)", e)
+
+
 def _player_rows(pb: pd.DataFrame) -> dict[tuple[int, int], list[tuple]]:
     pb = pb[(pb.minutes > 0) & (~pb.did_not_play.fillna(False).astype(bool))].copy()
     cols = ["points", "field_goals_made", "field_goals_attempted", "free_throws_made",
@@ -157,7 +204,8 @@ def _player_rows(pb: pd.DataFrame) -> dict[tuple[int, int], list[tuple]]:
 def build_features(games: pd.DataFrame, player_box: pd.DataFrame | None = None,
                    upcoming: pd.DataFrame | None = None,
                    cfg: FeatureConfig | None = None,
-                   expected_sits: dict | None = None) -> pd.DataFrame:
+                   expected_sits: dict | None = None,
+                   walk_file: Path | None = None) -> pd.DataFrame:
     """games: output of data.load_games (completed games).
     upcoming: optional data.load_upcoming() rows; they get features from the
     state after the last completed game (no result columns).
@@ -165,12 +213,14 @@ def build_features(games: pd.DataFrame, player_box: pd.DataFrame | None = None,
     injury report (availability.py). For those upcoming team-games the *_tip
     features use the expected lineup (recent roster minus who sits) instead
     of falling back to the previous game's lineup.
+    walk_file: keep the state of the walk there and continue from it next
+    time instead of starting in 2007. Same result; ignored if any earlier
+    game, box score, setting or this code has changed.
     Returns one row per game with features and (for completed games) results."""
     cfg = cfg or FeatureConfig()
     elo = Elo(k=cfg.elo_k, home_adv=cfg.elo_home_adv, revert=cfg.elo_revert)
     rr = DecayedRidge(tau=cfg.rr_tau, season_carry=cfg.rr_season_carry, l2=cfg.rr_l2)
     pm = _PlayerModel(cfg)
-    lineups = _player_rows(player_box) if player_box is not None else {}
     teams: dict[int, _Team] = defaultdict(_Team)
 
     g = games.copy()
@@ -185,7 +235,33 @@ def build_features(games: pd.DataFrame, player_box: pd.DataFrame | None = None,
     g = g.sort_values(["day", "tip_utc", "game_id"]).reset_index(drop=True)
 
     feats = []
-    for day, block in g.groupby("day", sort=True):
+    past_feats = None
+    save_day = None
+    todo = g
+    pb = player_box
+    if walk_file is not None and len(g) and not g.is_upcoming.all():
+        # Never past a game without a result: its features depend on tonight's news.
+        stop = min(g.day[~g.is_upcoming].max(), g.day[g.is_upcoming].min() if g.is_upcoming.any() else np.inf)
+        stop = int(g.day[g.day >= stop - RESUME_DAYS].min())
+        saved = _load_walk(walk_file, g, player_box, stop, cfg)
+        if saved:
+            elo, rr, pm, teams = pickle.loads(saved["state"])
+            past_feats = saved["feats"]
+            todo = g[g.day >= saved["day"]]
+            if pb is not None:
+                pb = pb[pb.game_id.isin(todo.game_id)]
+        if not saved or saved["day"] < stop:
+            save_day = stop
+    lineups = _player_rows(pb) if pb is not None else {}
+    has_players = player_box is not None and len(player_box) > 0
+
+    for day, block in todo.groupby("day", sort=True):
+        if day == save_day:
+            done = pd.DataFrame(feats)
+            if past_feats is not None:
+                done = pd.concat([past_feats, done], ignore_index=True) if len(done) else past_feats
+            _save_walk(walk_file, {"day": int(day), "sig": _past_sig(g, player_box, int(day), cfg),
+                                   "state": pickle.dumps((elo, rr, pm, teams)), "feats": done})
         season = int(block.season.iloc[0])
         if elo.season != season:
             elo.start_season(season)
@@ -215,7 +291,7 @@ def build_features(games: pd.DataFrame, player_box: pd.DataFrame | None = None,
             f["rest_diff"] = min(f["rest_home"], 4) - min(f["rest_away"], 4)
             f["b2b_diff"] = f["b2b_home"] - f["b2b_away"]
 
-            if lineups:
+            if has_players:
                 for side, tid, t in (("home", h, th), ("away", a, ta)):
                     rot = pm.rotation(tid, t.game_index)
                     full = pm.strength(rot)
@@ -260,4 +336,6 @@ def build_features(games: pd.DataFrame, player_box: pd.DataFrame | None = None,
                 t.season_games += 1
 
     F = pd.DataFrame(feats)
+    if past_feats is not None:
+        F = pd.concat([past_feats, F], ignore_index=True)
     return g.drop(columns=["day"]).merge(F, on="game_id", how="left")

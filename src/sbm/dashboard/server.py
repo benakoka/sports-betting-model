@@ -59,8 +59,9 @@ COMPRESSIBLE = {"application/json", "text/html", "text/css", "text/javascript", 
 PUBLIC = {"/login.html", "/manifest.webmanifest", "/icon-180.png", "/icon-192.png", "/icon-512.png", "/sw.js"}
 
 
-# True lets /api/ping answer without the PIN, for a daily check from outside. Ben decides.
-PING_PUBLIC = False
+# /api/ping answers without the PIN, for a daily check from outside (Ben OK'd it
+# Jan 2, 2027). Keep money and bets out of it.
+PING_PUBLIC = True
 
 
 def client_allowed(addr: str) -> bool:
