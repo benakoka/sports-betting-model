@@ -1,3 +1,4 @@
+import time
 import sqlite3
 from datetime import datetime, timedelta
 
@@ -252,26 +253,38 @@ def test_prune_resumes_after_cut_off_prune(db):
 
 def test_checkpoint_waits_while_wal_is_held_open(db, monkeypatch):
     con = sqlite3.connect(db)
-    calls = {"n": 0}
-    monkeypatch.setattr(archive, "_wal_bytes", lambda c: 10**9 if calls["n"] < 2 else 0)
-
-    class Busy:
-        def __init__(self, con):
-            self.con = con
-
-        def execute(self, sql, *a):
-            if "wal_checkpoint" in sql:
-                calls["n"] += 1
-                return type("R", (), {"fetchone": lambda self: (1 if calls["n"] < 3 else 0, 0, 0)})()
-            return self.con.execute(sql, *a)
-
+    behind = iter([10**6, 0])              # frames not yet folded back: big, then none
+    monkeypatch.setattr(archive, "_checkpoint_nowait", lambda c: next(behind))
     slept = []
-    archive.checkpoint(Busy(con), sleep=slept.append)
-    assert slept == [15] and calls["n"] == 2  # paused once, then the WAL was small again
+    archive.checkpoint(con, sleep=slept.append)
+    assert slept == [15]                   # paused once, then the WAL was folded back
     monkeypatch.setattr(archive, "WAL_WAIT_MAX_S", 30)
-    calls["n"] = -100
+    monkeypatch.setattr(archive, "_checkpoint_nowait", lambda c: 10**6)
     with pytest.raises(RuntimeError):
-        archive.checkpoint(Busy(con), sleep=lambda s: None)
+        archive.checkpoint(con, sleep=lambda s: None)
+
+
+def test_checkpoint_never_blocks_writers(db):
+    # A reader holds an old snapshot; our checkpoint must return at once and
+    # leave another connection free to write (Jan 2: TRUNCATE froze the logger).
+    w = sqlite3.connect(db, timeout=0)
+    w.execute("PRAGMA journal_mode=WAL")
+    w.execute("CREATE TABLE IF NOT EXISTS t (x)")
+    w.execute("INSERT INTO t VALUES (1)")
+    w.commit()
+    r = sqlite3.connect(db)
+    r.execute("BEGIN")
+    r.execute("SELECT COUNT(*) FROM t").fetchone()
+    w.execute("INSERT INTO t VALUES (2)")
+    w.commit()
+    c = archive.connect(db)
+    t0 = time.monotonic()
+    archive._checkpoint_nowait(c)
+    assert time.monotonic() - t0 < 1
+    assert c.execute("PRAGMA busy_timeout").fetchone()[0] == 30000
+    w.execute("INSERT INTO t VALUES (3)")   # writer not blocked
+    w.commit()
+    r.rollback()
 
 
 def test_guard_stops_run_cleanly(db, monkeypatch):
