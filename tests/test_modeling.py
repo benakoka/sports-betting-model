@@ -140,3 +140,70 @@ def test_kalshi_bets_account_for_fees():
     bets = B.kalshi_bets(df, "p", "buy_h", "buy_a", rule=B.BetRule(min_edge=0.0))
     assert len(bets) == 1 and bets.side.iloc[0] == "home"
     assert bets.profit.iloc[0] == pytest.approx((1 - 0.54 - bets.fee.iloc[0]) / (0.54 + bets.fee.iloc[0]))
+
+
+def _walk_games(n_days=40):
+    rng = np.random.default_rng(3)
+    games, box = [], []
+    for day in range(n_days):
+        teams = rng.permutation(np.arange(1, 9))
+        for k in range(2):
+            h, a = int(teams[2 * k]), int(teams[2 * k + 1])
+            gid = day * 10 + k
+            tip = pd.Timestamp("2026-11-01", tz="UTC") + pd.Timedelta(days=day)
+            games.append({"game_id": gid, "season": 2027, "season_type": 2, "home_id": h, "away_id": a,
+                          "tip_utc": tip, "date": tip.date(), "neutral_site": False,
+                          "home_score": float(rng.integers(95, 130)), "away_score": float(rng.integers(95, 130)),
+                          "h_poss": 99.0, "a_poss": 99.0})
+            for t in (h, a):
+                for p in range(8):
+                    row = {c: float(rng.integers(0, 9)) for c in Fm._BOX_COLS}
+                    row.update(game_id=gid, team_id=t, athlete_id=t * 100 + p, did_not_play=p == day % 8,
+                               minutes=float(rng.integers(5, 38)))
+                    box.append(row)
+    g = pd.DataFrame(games)
+    up = g[g.date == g.date.max()]
+    return g[g.date < g.date.max()].reset_index(drop=True), pd.DataFrame(box), up
+
+
+def test_saved_walk_gives_the_same_features(tmp_path, monkeypatch):
+    g, box, up = _walk_games()
+    box_done = box[box.game_id.isin(g.game_id)]
+    wf = tmp_path / "walk.pkl"
+    sits = {(int(up.game_id.iloc[0]), int(up.home_id.iloc[0])): {int(up.home_id.iloc[0]) * 100 + 1}}
+
+    def same(games, pb):
+        full = Fm.build_features(games, pb, up, expected_sits=sits)
+        pd.testing.assert_frame_equal(Fm.build_features(games, pb, up, expected_sits=sits, walk_file=wf),
+                                      full, rtol=0, atol=1e-9)
+
+    early = g[g.date < g.date.iloc[40]]
+    same(early, box_done)  # no file yet
+    first = wf.read_bytes()
+    same(g, box_done)  # continues from the older file and moves it forward
+    assert wf.read_bytes() != first
+    days = []
+    real = DecayedRidge.fit
+    monkeypatch.setattr(DecayedRidge, "fit", lambda self, d, s: days.append(d) or real(self, d, s))
+    Fm.build_features(g, box_done, up, walk_file=wf)
+    assert len(days) <= Fm.RESUME_DAYS + 2  # only the last week is walked again
+    # A corrected old score or box score, or a damaged file, starts over.
+    g2 = g.copy()
+    g2.loc[5, "home_score"] += 7
+    same(g2, box_done)
+    b2 = box_done.copy()
+    b2.loc[b2.index[20], "points"] += 9
+    same(g2, b2)
+    wf.write_bytes(b"junk")
+    same(g, box_done)
+
+
+def test_saved_walk_never_passes_a_game_without_a_result(tmp_path):
+    g, box, up = _walk_games()
+    wf = tmp_path / "walk.pkl"
+    late = g[g.game_id == 200]  # an old game whose result never arrived
+    done = g[g.game_id != 200]
+    both = pd.concat([late, up])
+    want = Fm.build_features(done, box, both)
+    for _ in range(2):
+        pd.testing.assert_frame_equal(Fm.build_features(done, box, both, walk_file=wf), want, rtol=0, atol=1e-9)

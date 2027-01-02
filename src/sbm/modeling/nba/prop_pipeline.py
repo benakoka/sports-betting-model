@@ -318,41 +318,90 @@ LIVE_MATCHUP = ("pvd", "opp_miss", "tm_miss", "h2h")
 LIVE_EXTRA: tuple[str, ...] = ("shots", "wowy")
 
 
-def _attribution_models(hist: pd.DataFrame, stats: list[str], extra: tuple[str, ...]) -> dict:
-    """For each live input group, the same model refit without that group,
-    so every prediction can also store "what we'd have said without it" and
-    the daily scorecard can show which inputs help or hurt. The history only
-    changes when new games finish, so the refits are cached on disk and redone
-    at most once per new set of finished games."""
-    import hashlib
+# Refitting is most of a run's work and history only changes when games finish, so
+# the fitted models are kept on disk. They are refitted overnight when there are new
+# results; a day's worth of extra games barely moves a model trained on ~260k
+# player-games, and the features always use the newest results either way.
+REFIT_HOURS_PT = range(1, 10)
+MAX_MODEL_AGE_H = 48.0
+MODEL_FILE = "prop_models.pkl"
+
+
+def _model_config(stats: list[str], extra: tuple[str, ...], train_from_season: int, attribution: bool) -> tuple:
+    import sklearn
+
+    return (P.MODEL_VERSION, sklearn.__version__, tuple(stats), LIVE_MATCHUP, extra, train_from_season, attribution)
+
+
+def _history_sig(box: pd.DataFrame) -> tuple:
+    return (len(box), str(box.tip_utc.max()), float(box.points.sum()), float(box.minutes.sum()))
+
+
+def load_models(config: tuple, sig: tuple, now: pd.Timestamp) -> dict | None:
+    """The saved models if they're still good to use, else None (time to refit)."""
     import pickle
 
     from .data import cache_dir
 
-    sig = hashlib.sha1(repr((len(hist), str(hist.tip_utc.max()), sorted(stats), extra,
-                             P.MODEL_VERSION)).encode()).hexdigest()[:16]
-    path = cache_dir() / "prop_attribution_models.pkl"
-    if path.exists():
-        try:
-            cached = pickle.loads(path.read_bytes())
-            if cached.get("sig") == sig:
-                return cached["models"]
-        except Exception:  # noqa: BLE001 - a bad cache just means a refit
-            pass
-    models = {g: P.PropModel(stats, oracle=True, matchup=LIVE_MATCHUP,
-                             extra=tuple(x for x in extra if x != g)).fit(hist) for g in extra}
     try:
-        path.write_bytes(pickle.dumps({"sig": sig, "models": models}))
+        c = pickle.loads((cache_dir() / MODEL_FILE).read_bytes())
+        if c["config"] != config:
+            return None
+        age_h = (now - c["fitted"]).total_seconds() / 3600
+    except Exception:  # noqa: BLE001 - missing or unreadable just means a refit
+        return None
+    if c["sig"] == sig:
+        return c
+    if age_h > MAX_MODEL_AGE_H or now.tz_convert("America/Los_Angeles").hour in REFIT_HOURS_PT:
+        return None
+    return c
+
+
+def fit_models(hist: pd.DataFrame, stats: list[str], extra: tuple[str, ...], config: tuple, sig: tuple,
+               now: pd.Timestamp, attribution: bool) -> dict:
+    """The live model, plus for each live input group the same model without that
+    group, so every prediction can also store "what we'd have said without it" and
+    the daily scorecard can show which inputs help or hurt."""
+    import pickle
+
+    from .data import cache_dir
+
+    out = {"config": config, "sig": sig, "fitted": now, "attr": {},
+           "model": P.PropModel(stats, oracle=True, matchup=LIVE_MATCHUP, extra=extra).fit(hist)}
+    if attribution:
+        try:
+            out["attr"] = {g: P.PropModel(stats, oracle=True, matchup=LIVE_MATCHUP,
+                                          extra=tuple(x for x in extra if x != g)).fit(hist) for g in extra}
+        except Exception as e:  # noqa: BLE001 - attribution must never block prices
+            log.warning("attribution models failed: %s", e)
+    try:
+        path = cache_dir() / MODEL_FILE
+        tmp = path.with_suffix(".tmp")
+        tmp.write_bytes(pickle.dumps(out))
+        tmp.replace(path)
     except OSError as e:
-        log.warning("could not cache attribution models: %s", e)
-    return models
+        log.warning("could not save the prop models: %s", e)
+    return out
+
+
+def _live_features(allrows: pd.DataFrame, extra: tuple[str, ...], only: set | None) -> pd.DataFrame:
+    from . import data as D
+
+    everyone = None if only is None else allrows
+    feat = P.add_matchup_features(P.build_features(allrows, only), everyone=everyone)
+    if extra:
+        from . import props_extra as PX
+
+        off = D.load_espn_officials(allrows.game_id.unique().tolist()) if "refs" in extra else None
+        feat = PX.add_extra_features(feat, extra, officials=off, everyone=everyone)
+    return feat
 
 
 def predict_open_props(stats: list[str], *, days_ahead: float = 2.0, now: pd.Timestamp | None = None,
                        markets: pd.DataFrame | None = None, db_path=None,
                        train_from_season: int = 2021, attribution: bool = True) -> pd.DataFrame:
-    """Fit on every finished player-game and price every open Kalshi prop
-    market for games in the next `days_ahead` days. With `db_path`, tonight's
+    """Fit on every finished player-game (or use the saved fit, see load_models)
+    and price every open Kalshi prop market for games in the next `days_ahead` days. With `db_path`, tonight's
     absences come from the news tracker's injury report and lineups."""
     from . import availability as AV
     from . import data as D
@@ -370,28 +419,30 @@ def predict_open_props(stats: list[str], *, days_ahead: float = 2.0, now: pd.Tim
         return pd.DataFrame()
     avail = AV.load_availability(db_path, up_games, AV.season_rosters(box)) if db_path else {}
     up_rows = upcoming_player_rows(box, up_games, avail)
+    extra = tuple(LIVE_EXTRA)
+    config = _model_config(stats, extra, train_from_season, attribution)
+    sig = _history_sig(box)
+    fitted = load_models(config, sig, now)
     box["upcoming"] = False
     allrows = pd.concat([box, up_rows], ignore_index=True)
+    del box
     allrows["played"] = allrows.played.astype(bool)
     allrows["minutes"] = allrows.minutes.fillna(0.0)  # only feeds shifted features
     for c in P.BASE_STATS:
         allrows[c] = allrows[c].fillna(0.0)
-    feat = P.add_matchup_features(P.build_features(allrows))
-    extra = tuple(LIVE_EXTRA)
-    if extra:
-        from . import props_extra as PX
-
-        off = D.load_espn_officials(feat.game_id.unique().tolist()) if "refs" in extra else None
-        feat = PX.add_extra_features(feat, extra, officials=off)
-    hist = feat[~feat.upcoming.astype(bool) & (feat.season >= train_from_season)]
-    fut = feat[feat.upcoming.astype(bool)]
-    model = P.PropModel(stats, oracle=True, matchup=LIVE_MATCHUP, extra=extra).fit(hist)
-    attr = {}
-    if extra and attribution:
-        try:
-            attr = _attribution_models(hist, stats, extra)
-        except Exception as e:  # noqa: BLE001 - attribution must never block prices
-            log.warning("attribution models failed: %s", e)
+    # Without a refit only tonight's players need features.
+    only = set(up_rows.athlete_id) if fitted else None
+    feat = _live_features(allrows, extra, only)
+    del allrows
+    fut = feat[feat.upcoming.astype(bool)].copy()
+    if fitted is None:
+        hist = feat[~feat.upcoming.astype(bool) & (feat.season >= train_from_season)]
+        del feat
+        fitted = fit_models(hist, stats, extra, config, sig, now, attribution)
+        del hist
+    else:
+        del feat
+    model, attr = fitted["model"], fitted["attr"]
 
     mk = PM.attach_games(mk, [season])
     mk = mk[mk.game_id.notna()].copy()

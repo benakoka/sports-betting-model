@@ -74,7 +74,8 @@ def build_dataset(seasons: list[int] | None = None, *, with_kalshi: bool = True,
         rosters = AV.season_rosters(pb)
         avail = AV.load_availability(db_path, soon, rosters)
     sits = {k: a.sits for k, a in avail.items() if a.report_in or a.lineup_known}
-    feats = Fm.build_features(games, pb, upcoming, cfg, expected_sits=sits)
+    feats = Fm.build_features(games, pb, upcoming, cfg, expected_sits=sits,
+                              walk_file=D.cache_dir() / "game_walk.pkl")
     feats["avail_known"] = [
         all((g, t) in sits for t in (h, a)) for g, h, a in zip(feats.game_id, feats.home_id, feats.away_id)]
 

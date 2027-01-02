@@ -296,10 +296,12 @@ def _travel(b: pd.DataFrame, t: pd.DataFrame) -> pd.DataFrame:
 
 
 def add_extra_features(b: pd.DataFrame, groups: tuple[str, ...] = GROUPS,
-                       officials: pd.DataFrame | None = None) -> pd.DataFrame:
-    """b = output of props.build_features (+ add_matchup_features)."""
+                       officials: pd.DataFrame | None = None,
+                       everyone: pd.DataFrame | None = None) -> pd.DataFrame:
+    """b = output of props.build_features (+ add_matchup_features). `everyone`:
+    all player-games, when b holds only some athletes (team totals need them)."""
     b = b.copy()
-    t = _team_games(b)
+    t = _team_games(b if everyone is None else everyone)
     if "rotation" in groups:
         b = _rotation(b, t)
     if "fouls" in groups:
