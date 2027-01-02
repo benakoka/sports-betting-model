@@ -296,3 +296,52 @@ def test_run_records_safety_stop_and_resumes(db, monkeypatch):
     assert err.startswith("stopped early") and fin
     monkeypatch.delenv("SBM_ARCHIVE_STOP_HOUR_PT")
     assert "stopped" not in archive.run(settings(db))
+
+
+def test_stopped_run_still_prunes_what_it_archived(db, monkeypatch):
+    # Prune each verified chunk right away, so a run stopped mid-table frees pages.
+    s = settings(db, prune=True)
+    s.chunk_rows = {t: 1 for t in archive.TABLES}
+    calls = {"n": 0}
+    real = archive.export_chunk
+
+    def export_then_stop(*a, **k):
+        calls["n"] += 1
+        if calls["n"] > 1:
+            raise archive.GuardStop("test stop")
+        return real(*a, **k)
+
+    monkeypatch.setattr(archive, "export_chunk", export_then_stop)
+    out = archive.run(s)
+    assert "stopped" in out
+    con = sqlite3.connect(db)
+    files, archived, pruned = con.execute(
+        "SELECT files, rows_archived, rows_pruned FROM archive_runs ORDER BY id DESC").fetchone()
+    assert files >= 1 and archived >= 1 and pruned == archived
+
+
+def test_low_disk_prunes_pending_but_skips_export(db, monkeypatch):
+    archive.run(settings(db))                       # archive, no prune
+    monkeypatch.setattr(archive, "_free_bytes", lambda c: 2 * 1024**3)  # under 3 GB, over 1 GB
+    out = archive.run(settings(db, prune=True))
+    assert "stopped" not in out
+    assert sum(t["rows_pruned"] for t in out["tables"].values()) > 0
+
+
+def test_export_resumes_when_freed_pages_make_room(db, monkeypatch):
+    # After pruning, disk free stays low (the file never shrinks) but freed pages
+    # inside it are reusable, so the next run must export again, not stall.
+    monkeypatch.setattr(archive, "_free_bytes", lambda c: 2 * 1024**3)
+    monkeypatch.setattr(archive, "MIN_FREE_BYTES", 2 * 1024**3 + 1)   # just short on disk alone
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE IF NOT EXISTS pad (x BLOB)")
+    con.executemany("INSERT INTO pad VALUES (zeroblob(4096))", [()] * 50)
+    con.commit()
+    con.execute("DELETE FROM pad")
+    con.commit()
+    assert con.execute("PRAGMA freelist_count").fetchone()[0] > 0
+    out = archive.run(settings(db, prune=True))
+    assert "export_skipped" not in out
+    assert sum(t["files"] for t in out["tables"].values()) > 0
+    out2 = archive.run(settings(db, prune=True))   # a second run in a row is fine too
+    assert "stopped" not in out2
