@@ -145,16 +145,28 @@ class DbMarketData:
         if self.now_ms - last > STALE_BOOK_MS and self._has_recent_trades(ticker, last):
             return None  # the book stopped updating while the market kept trading
         if seq is not None:
-            real = last
-            if last == ts:  # no deltas since the snapshot: find when this seq first appeared
-                row = self.con.execute(
-                    "SELECT MIN(ts_ms) FROM book_snapshots WHERE venue=? AND ticker=? AND seq=?"
-                    " AND ts_ms>=? AND ts_ms<=?",
-                    (self.venue, ticker, seq, ts - 86_400_000, ts)).fetchone()
-                real = row[0] if row and row[0] is not None else ts
-            if self.now_ms - real > FROZEN_BOOK_MS and self._has_recent_trades(ticker, real + FROZEN_GRACE_MS):
-                return None  # checkpoints of a frozen websocket book; the market traded since
+            if last == ts:  # no deltas since the snapshot: it may be an old book saved again and again
+                if self._frozen(ticker, seq, ts):
+                    return None  # checkpoints of a frozen websocket book; the market traded since
+            elif self.now_ms - last > FROZEN_BOOK_MS and self._has_recent_trades(ticker, last + FROZEN_GRACE_MS):
+                return None
         return Book(ticker, last, _sorted_desc(yes.items()), _sorted_desc(no.items()))
+
+    def _frozen(self, ticker: str, seq: int, ts: int) -> bool:
+        """Was this same book (same seq) already there FROZEN_GRACE_MS before the
+        market's latest trade, and for over FROZEN_BOOK_MS? Two one-row lookups:
+        this runs for every quiet book on every cycle."""
+        t = self.con.execute(
+            "SELECT ts_ms FROM trades WHERE venue=? AND ticker=? AND ts_ms<=? ORDER BY ts_ms DESC LIMIT 1",
+            (self.venue, ticker, self.now_ms)).fetchone()
+        if t is None:
+            return False
+        before = min(t[0] - FROZEN_GRACE_MS, self.now_ms - FROZEN_BOOK_MS, ts + 1)
+        row = self.con.execute(
+            "SELECT seq FROM book_snapshots WHERE venue=? AND ticker=? AND ts_ms<? AND ts_ms>=?"
+            " ORDER BY ts_ms DESC, id DESC LIMIT 1",
+            (self.venue, ticker, before, ts - 86_400_000)).fetchone()
+        return row is not None and row[0] == seq
 
     def fresh_book(self, ticker: str) -> Book | None:
         """The book to trust right before betting; live, this asks Kalshi directly."""
