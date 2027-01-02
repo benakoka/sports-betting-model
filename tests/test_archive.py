@@ -326,3 +326,22 @@ def test_low_disk_prunes_pending_but_skips_export(db, monkeypatch):
     out = archive.run(settings(db, prune=True))
     assert "stopped" not in out
     assert sum(t["rows_pruned"] for t in out["tables"].values()) > 0
+
+
+def test_export_resumes_when_freed_pages_make_room(db, monkeypatch):
+    # After pruning, disk free stays low (the file never shrinks) but freed pages
+    # inside it are reusable, so the next run must export again, not stall.
+    monkeypatch.setattr(archive, "_free_bytes", lambda c: 2 * 1024**3)
+    monkeypatch.setattr(archive, "MIN_FREE_BYTES", 2 * 1024**3 + 1)   # just short on disk alone
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE IF NOT EXISTS pad (x BLOB)")
+    con.executemany("INSERT INTO pad VALUES (zeroblob(4096))", [()] * 50)
+    con.commit()
+    con.execute("DELETE FROM pad")
+    con.commit()
+    assert con.execute("PRAGMA freelist_count").fetchone()[0] > 0
+    out = archive.run(settings(db, prune=True))
+    assert "export_skipped" not in out
+    assert sum(t["files"] for t in out["tables"].values()) > 0
+    out2 = archive.run(settings(db, prune=True))   # a second run in a row is fine too
+    assert "stopped" not in out2

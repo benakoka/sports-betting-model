@@ -433,7 +433,10 @@ def run(s: ArchiveSettings, tables: list[str] | None = None, dry_run: bool = Fal
                 lo = start
                 while lo < bound:
                     free = _free_bytes(con)
-                    if free is not None and free < MIN_FREE_BYTES:
+                    # Pages freed by pruning are reused before the file grows, so count them.
+                    reusable = con.execute("PRAGMA freelist_count").fetchone()[0] * \
+                        con.execute("PRAGMA page_size").fetchone()[0]
+                    if free is not None and (free + reusable < MIN_FREE_BYTES or free < MIN_FREE_PRUNE):
                         # Exporting adds WAL; with the disk this low, only prune.
                         log.warning("%s: %.1f GB free, skipping export, pruning only", table, free / 1e9)
                         summary["export_skipped"] = f"{free / 1e9:.1f} GB free"
