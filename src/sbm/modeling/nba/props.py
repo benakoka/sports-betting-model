@@ -174,8 +174,12 @@ def _ewm_shift(g: pd.core.groupby.DataFrameGroupBy, col: str, hl: float) -> pd.S
     return g[col].transform(lambda s: s.shift(1).ewm(halflife=hl, ignore_na=True).mean())
 
 
-def build_features(b: pd.DataFrame) -> pd.DataFrame:
-    """One row per player-game (including DNPs, flagged by `played`)."""
+def build_features(b: pd.DataFrame, only: set | None = None) -> pd.DataFrame:
+    """One row per player-game (including DNPs, flagged by `played`).
+
+    `only`: keep just these athletes' rows once the team tables (which need
+    everyone) are built. Rows of games where every listed player is in `only`
+    come out exactly the same, for a fraction of the time and memory."""
     b = b.copy()
     # ---- team context (pace, what the opponent allows), leak-free
     t = _team_game_table(b)
@@ -195,6 +199,8 @@ def build_features(b: pd.DataFrame) -> pd.DataFrame:
                                                    ("points", "rebounds", "assists", "threes", "steals", "blocks")]
             + [f"lg_{s}" for s in ("points", "rebounds", "assists", "threes", "steals", "blocks")]]
     opp = opp.rename(columns={"team_id": "opponent_team_id", "pace_ewm": "opp_pace"})
+    if only is not None:
+        b = b[b.athlete_id.isin(only)]
     b = b.merge(own, on=["game_id", "team_id"], how="left").merge(
         opp, on=["game_id", "opponent_team_id"], how="left")
     b["pace_index"] = (b.team_pace + b.opp_pace) / (2 * b.lg_pace)
@@ -250,7 +256,8 @@ POS_GROUP = {"G": "G", "PG": "G", "SG": "G", "F": "F", "SF": "F", "PF": "F", "C"
 
 
 def add_matchup_features(b: pd.DataFrame, *, pos_halflife: float = 25.0,
-                         pos_prior_games: float = 15.0, h2h_prior_min: float = 150.0) -> pd.DataFrame:
+                         pos_prior_games: float = 15.0, h2h_prior_min: float = 150.0,
+                         everyone: pd.DataFrame | None = None) -> pd.DataFrame:
     """Matchup / situation features, pooled so small samples don't overfit.
 
     pvd_{s}          Position vs defense: what this opponent allows per minute
@@ -266,12 +273,17 @@ def add_matchup_features(b: pd.DataFrame, *, pos_halflife: float = 25.0,
                      usage / opportunity vacuum when a teammate sits.
     h2h_{s}          The player's own history vs this opponent: per-minute
                      residual over his rate, shrunk hard toward 0.
+
+    `everyone`: all player-games, when `b` holds only some athletes
+    (build_features(only=...)); what an opponent allows needs them all.
     """
     b = b.copy()
     b["pos"] = b.athlete_position_abbreviation.map(POS_GROUP).fillna("F")
 
     # ---- position vs defense
-    played = b[b.played]
+    played = b[b.played] if everyone is None else everyone[everyone.played]
+    if everyone is not None:
+        played = played.assign(pos=played.athlete_position_abbreviation.map(POS_GROUP).fillna("F"))
     agg = played.groupby(["game_id", "opponent_team_id", "pos"], as_index=False).agg(
         tip_utc=("tip_utc", "first"), mins=("minutes", "sum"),
         **{f"s_{s}": (s, "sum") for s in MATCHUP_STATS})
