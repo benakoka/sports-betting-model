@@ -187,21 +187,45 @@ def checkpoint(con: sqlite3.Connection, sleep=time.sleep, min_free: int | None =
     pile up in it at ~0.4 GB/min (Dec 29 and 31). So we only add to the WAL
     while it stays small, and pause while something else holds it open."""
     waited = 0.0
+    page = con.execute("PRAGMA page_size").fetchone()[0]
     while True:
-        try:
-            busy = con.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
-        except sqlite3.Error as e:
-            log.debug("checkpoint failed: %s", e)
-            busy = 1
+        behind = _checkpoint_nowait(con) * page
         guard(con, min_free=min_free)
-        if not busy or _wal_bytes(con) <= WAL_SOFT_LIMIT:
+        if behind <= WAL_SOFT_LIMIT:
             return
         if waited >= WAL_WAIT_MAX_S:
             raise GuardStop("WAL stayed over its limit for 3 h")
         if waited == 0:
-            log.info("WAL at %.0f MB and another reader holds it; pausing writes", _wal_bytes(con) / 1e6)
+            log.info("WAL has %.0f MB not yet folded back; another reader holds it; pausing writes", behind / 1e6)
         sleep(15)
         waited += 15
+
+
+def _checkpoint_nowait(con: sqlite3.Connection) -> int:
+    """Checkpoint without ever blocking the logger; return the WAL frames still
+    not folded into the database.
+
+    TRUNCATE/RESTART take the writer lock and hold it while they wait for
+    readers (up to busy_timeout), which froze the logger's writes on Jan 2. So:
+    PASSIVE (never blocks), then TRUNCATE only with a zero busy timeout, which
+    shrinks the file when no one is reading and otherwise gives up at once."""
+    try:
+        busy, frames, done = con.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
+    except sqlite3.Error as e:
+        log.debug("passive checkpoint failed: %s", e)
+        return 1 << 30
+    if frames <= 0:
+        return 0
+    if done >= frames:
+        timeout = con.execute("PRAGMA busy_timeout").fetchone()[0]
+        try:
+            con.execute("PRAGMA busy_timeout=0")
+            con.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        except sqlite3.Error:
+            pass
+        finally:
+            con.execute(f"PRAGMA busy_timeout={int(timeout)}")
+    return max(frames - done, 0)
 
 
 def boundary_id(con: sqlite3.Connection, table: str, cutoff: int) -> int | None:
@@ -455,7 +479,7 @@ def run(s: ArchiveSettings, tables: list[str] | None = None, dry_run: bool = Fal
             # Fold the WAL back into the main file and shrink it to zero, so the
             # deletes don't leave a multi-GB -wal behind. Passive if readers block it.
             try:
-                summary["wal_checkpoint"] = con.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+                summary["wal_checkpoint"] = _checkpoint_nowait(con)
             except sqlite3.Error as e:
                 summary["wal_checkpoint"] = str(e)
         if run_id:
