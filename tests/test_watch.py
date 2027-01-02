@@ -120,6 +120,7 @@ def test_ping_needs_the_pin_unless_opened_and_has_no_money(con, tmp_path, monkey
     url = f"http://127.0.0.1:{httpd.server_address[1]}/api/ping"
     try:
         assert watch.dashboard_ok(httpd.server_address[1])
+        monkeypatch.setattr(server, "PING_PUBLIC", False)
         with pytest.raises(urllib.error.HTTPError) as e:
             urllib.request.urlopen(url)
         assert e.value.code == 401
